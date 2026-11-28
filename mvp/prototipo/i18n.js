@@ -731,24 +731,13 @@ const PHRASES_EN = {
   "Não tens pedidos à espera de resposta.": "You have no requests waiting for a reply.",
   "Depois de enviares, o Veto vigia o prazo de 30 dias por ti e avisa-te se a empresa não responder. É grátis.": "Once you’ve sent a request, Veto keeps an eye on the 30-day deadline for you and lets you know if the company doesn’t reply. It’s free.",
   // Novidades Veto+ (cartão em Pedidos) e sair da conta
-  "Todos os dias": "Every day",
-  "Todas as semanas": "Every week",
-  "Todos os meses": "Every month",
-  "todos os dias": "every day",
-  "todas as semanas": "every week",
-  "todos os meses": "every month",
-  "uma vez por dia": "once a day",
-  "uma vez por semana": "once a week",
-  "uma vez por mês": "once a month",
-  "Com que frequência queres que verifique?": "How often should it check?",
-  "O Veto vê se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas, e mostra-te aqui. Só verifica quando abres a app.": "Veto checks for new companies in your analysis or news about leaks and scams involving your companies, and shows you here. It only checks when you open the app.",
-  "O Veto só verifica quando abres a app, no máximo {0}.": "Veto only checks when you open the app, at most {0}.",
+  "O Veto vê se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas, e mostra-te aqui. Só verifica quando abres a app, no máximo uma vez por dia.": "Veto checks for new companies in your analysis or news about leaks and scams involving your companies, and shows you here. It only checks when you open the app, at most once a day.",
   "Ligado": "On",
   "Desligado": "Off",
   "Ligar novidades": "Turn on updates",
   "Ligar novidades (Veto+)": "Turn on updates (Veto+)",
   "Desligar": "Turn off",
-  "Ligado: verifica {0}, quando abres a app.": "On: checks {0}, when you open the app.",
+  "Ligado: verifica quando abres a app, no máximo uma vez por dia.": "On: checks when you open the app, at most once a day.",
   "Última verificação: {0}.": "Last check: {0}.",
   "Próxima: a partir de {0}.": "Next: from {0}.",
   "Desligado. Liga para receberes avisos de empresas e notícias novas.": "Off. Turn on to hear about new companies and news.",
@@ -757,7 +746,7 @@ const PHRASES_EN = {
   "Nada de novo desde a última verificação.": "Nothing new since the last check.",
   "é uma empresa nova na tua análise.": "is a new company in your analysis.",
   "Ligar as novidades sobre as tuas empresas?": "Turn on updates about your companies?",
-  "O Veto vai ver {0}, quando abrires a app, se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas. Tudo corre só neste dispositivo.": "Veto will check {0}, when you open the app, for new companies in your analysis or news about leaks and scams involving your companies. Everything runs only on this device.",
+  "O Veto vai ver, quando abrires a app e no máximo uma vez por dia, se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas. Tudo corre só neste dispositivo.": "Veto will check, when you open the app and at most once a day, for new companies in your analysis or news about leaks and scams involving your companies. Everything runs only on this device.",
   "Onde vês as novidades": "Where you see the updates",
   "Nesta página. Se deres autorização, o browser também te avisa.": "On this page. If you allow it, your browser will also notify you.",
   "Como desligar": "How to turn it off",
@@ -772,7 +761,6 @@ const PHRASES_EN = {
   "{0} {1}. Vê-as nesta página.": "{0} {1}. See them on this page.",
   "novidade encontrada": "update found",
   "novidades encontradas": "updates found",
-  "Vou verificar {0}.": "I’ll check {0}.",
   "Ligado. Esta primeira verificação serve de referência: só te avisamos do que for novo a partir de agora.": "On. This first check is the baseline: we’ll only tell you what’s new from now on.",
   "Ligado. Os avisos do browser estão desligados, por isso vês as novidades nesta página.": "On. Browser notifications are off, so you’ll see the updates on this page.",
   "Desligado. Podes voltar a ligar quando quiseres.": "Off. You can turn it back on whenever you like.",
@@ -1036,4 +1024,4 @@ initLanguageToggle();
 if (state.lang !== 'pt') applyLanguage();
 document.addEventListener('DOMContentLoaded', () => { initLanguageToggle(); applyLanguage(); });
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.6' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.7' });

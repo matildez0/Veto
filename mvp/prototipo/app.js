@@ -379,7 +379,7 @@ const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.24';
+const VERSAO_APP = '1.25';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -753,11 +753,6 @@ document.getElementById('search-input').addEventListener('input', renderEmpresas
 document.addEventListener('click', tratarClique);
 // Que perguntas do guia são abertas, uma vez por pergunta em cada visita
 // (o evento "toggle" não sobe, por isso apanha-se na descida)
-document.addEventListener('change', (evento) => {
-  if (evento.target.matches?.('input[name="monitor-frequencia"]')) {
-    alterarFrequenciaMonitorizacao(evento.target.value);
-  }
-});
 const perguntasAbertas = new Set();
 document.addEventListener('toggle', (evento) => {
   // «Como ler o mapa» fica aberta ou fechada como a pessoa a deixou, mesmo quando o mapa se volta a desenhar
@@ -4497,7 +4492,7 @@ function apagarTodasAsReservas() {
 function esvaziarDadosDaConta() {
   CAMPOS_DA_CONTA.forEach((campo) => { delete estado[campo]; });
   Object.assign(estado, { empresas: [], pedidos: [], contas: [], contaSelecionada: 'todas', analisadoEm: null, demo: false });
-  monitorizacao = { ativa: false, frequencia: 'semanal', verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
+  monitorizacao = { ativa: false, verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
   guardarMonitorizacao();
   // O que estava escolhido ou aberto era dos dados que saíram
   selecaoMapa = null;

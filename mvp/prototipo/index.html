@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#211923">
-  <meta name="veto-versao" content="2026-11-27.5">
+  <meta name="veto-versao" content="2026-11-28.1">
   <script>
     /* Tema: escuro por omissão; se escolheste o claro, fica guardado neste browser */
     try { if (localStorage.getItem('veto-tema') === 'claro') { document.documentElement.classList.add('light'); document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f1ecf6'); } } catch (e) {}
@@ -44,9 +44,6 @@
     .guia > summary::-webkit-details-marker { display: none; }
     .guia[open] .guia-seta { transform: rotate(180deg); }
     /* Controlos do Veto+: mostram sempre seleção, foco e pressão. */
-    .monitor-frequencia { display: inline-block; transition: background-color .15s, border-color .15s, color .15s, transform .08s; }
-    input[name="monitor-frequencia"]:checked + .monitor-frequencia { border-color: #c2ea5d; background: #c2ea5d; color: #211923; }
-    label:has(input[name="monitor-frequencia"]:focus-visible) .monitor-frequencia { outline: 2px solid #c2ea5d; outline-offset: 2px; }
     #view-monitorizacao button { transition: transform .08s, filter .15s, background-color .15s, border-color .15s; }
     #view-monitorizacao button:hover { filter: brightness(1.08); }
     #view-monitorizacao button:active { transform: scale(.96); }
@@ -448,17 +445,18 @@
         </section>
 
         <section id="res-lista" class="mt-7">
-          <div class="flex items-end justify-between px-5">
-            <h2 id="list-title" class="font-display text-lg font-semibold" data-t>Todas as empresas</h2>
-            <span id="service-total" class="text-xs text-mist"></span>
-          </div>
-          <div id="kind-filters" class="mt-3 flex gap-2 overflow-x-auto px-5 pb-1"></div>
-          <div class="mt-3 px-5">
-            <label class="relative block lg:max-w-md">
-              <span class="sr-only" data-t>Pesquisar empresas</span>
-              <input id="search-input" class="w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm outline-none placeholder:text-slate-600 focus:border-lime" placeholder="Pesquisar empresa..." type="search" data-t-attr="placeholder">
-              <span class="pointer-events-none absolute right-4 top-3.5 text-slate-500"><svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg></span>
-            </label>
+          <!-- Título, filtros, pesquisa e contagem: no computador, filtros, pesquisa e «n de n» ficam na mesma linha (ao lado do título se couber, por baixo se não); no telemóvel empilham -->
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-3 px-5">
+            <h2 id="list-title" class="order-1 font-display text-lg font-semibold" data-t>Todas as empresas</h2>
+            <div class="contents lg:order-2 lg:flex lg:min-w-0 lg:grow lg:basis-auto lg:flex-wrap lg:items-center lg:gap-x-4 lg:gap-y-3">
+              <span id="service-total" class="order-2 ml-auto whitespace-nowrap text-xs text-mist lg:order-3 lg:ml-0"></span>
+              <div id="kind-filters" class="order-3 flex w-full min-w-0 gap-2 overflow-x-auto pb-1 lg:order-1 lg:mr-auto lg:w-auto lg:flex-wrap lg:overflow-visible lg:pb-0"></div>
+              <label class="relative order-4 block w-full lg:order-2 lg:w-72">
+                <span class="sr-only" data-t>Pesquisar empresas</span>
+                <input id="search-input" class="w-full rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-sm outline-none placeholder:text-slate-600 focus:border-lime" placeholder="Pesquisar empresa..." type="search" data-t-attr="placeholder">
+                <span class="pointer-events-none absolute right-4 top-3.5 text-slate-500"><svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4"/></svg></span>
+              </label>
+            </div>
           </div>
           <div id="companies-container" class="mt-4 flex flex-col gap-3 px-5 lg:grid lg:grid-cols-2 lg:items-start xl:grid-cols-3"></div>
           <div id="dismissed-row" class="mt-4 hidden px-5 text-center"></div>
@@ -524,16 +522,7 @@
             </div>
             <span id="monitorizacao-pill" class="mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-slate-300"></span>
           </div>
-          <p class="mt-2 text-sm leading-5 text-mist" data-t>O Veto vê se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas, e mostra-te aqui. Só verifica quando abres a app.</p>
-          <fieldset class="mt-4">
-            <legend class="text-xs font-semibold text-slate-300" data-t>Com que frequência queres que verifique?</legend>
-            <div class="mt-2 flex flex-wrap gap-2">
-              <label class="cursor-pointer"><input class="sr-only" type="radio" name="monitor-frequencia" value="diaria"><span class="monitor-frequencia rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold" data-t>Todos os dias</span></label>
-              <label class="cursor-pointer"><input class="sr-only" type="radio" name="monitor-frequencia" value="semanal"><span class="monitor-frequencia rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold" data-t>Todas as semanas</span></label>
-              <label class="cursor-pointer"><input class="sr-only" type="radio" name="monitor-frequencia" value="mensal"><span class="monitor-frequencia rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold" data-t>Todos os meses</span></label>
-            </div>
-            <p id="monitorizacao-ajuda" class="mt-2 text-[11px] leading-4 text-slate-500"></p>
-          </fieldset>
+          <p class="mt-2 text-sm leading-5 text-mist" data-t>O Veto vê se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas, e mostra-te aqui. Só verifica quando abres a app, no máximo uma vez por dia.</p>
           <div class="mt-4 flex flex-wrap gap-2">
             <button id="monitorizacao-toggle" data-action="ativar-monitorizacao" type="button" class="rounded-xl bg-lime px-4 py-3 text-xs font-bold text-ink"></button>
             <button id="monitorizacao-verificar" data-action="verificar-monitorizacao" type="button" class="hidden rounded-xl border border-slate-700 px-4 py-3 text-xs font-bold text-slate-200" data-t>Verificar agora</button>

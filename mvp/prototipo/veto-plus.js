@@ -1,7 +1,6 @@
-
 'use strict';
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.5' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.6' });
 
 /* ==========================================================================
    Veto+ (subscrição)
@@ -35,7 +34,6 @@ const MONITOR_KEY = 'veto.plus.monitorizacao.v1';
 
 let monitorizacao = {
   ativa: false,
-  frequencia: 'semanal',
   verificadaEm: null,
   empresasConhecidas: [],
   noticiasConhecidas: [],
@@ -85,12 +83,11 @@ function limparMonitorizacaoDeContaRemovida(empresasRestantes) {
   renderMonitorizacao();
 }
 
+// As novidades verificam-se no máximo uma vez por dia, quando se abre a app
+const INTERVALO_NOVIDADES_MS = 24 * 60 * 60 * 1000;
+
 function intervaloMonitorizacao() {
-  return {
-    diaria: 86400000,
-    semanal: 604800000,
-    mensal: 2592000000
-  }[monitorizacao.frequencia] || 604800000;
+  return INTERVALO_NOVIDADES_MS;
 }
 
 function empresasMonitorizadas() {
@@ -115,23 +112,6 @@ function noticiasDasMinhasEmpresas() {
       )
     )
   );
-}
-
-// Frases da frequência: cada uma com a sua tradução
-function textoDaFrequencia(chave = monitorizacao.frequencia) {
-  return {
-    diaria: tt('todos os dias'),
-    semanal: tt('todas as semanas'),
-    mensal: tt('todos os meses')
-  }[chave] || tt('todas as semanas');
-}
-
-function limiteDaFrequencia(chave = monitorizacao.frequencia) {
-  return {
-    diaria: tt('uma vez por dia'),
-    semanal: tt('uma vez por semana'),
-    mensal: tt('uma vez por mês')
-  }[chave] || tt('uma vez por semana');
 }
 
 // A partir de que dia o Veto volta a verificar
@@ -205,16 +185,6 @@ function verificarMonitorizacao(forcar = false) {
 }
 
 
-function alterarFrequenciaMonitorizacao(frequencia) {
-  if (!['diaria', 'semanal', 'mensal'].includes(frequencia)) return;
-  monitorizacao.frequencia = frequencia;
-  guardarMonitorizacao();
-  renderMonitorizacao();
-  if (monitorizacao.ativa) {
-    mostrarToast(tt('Vou verificar {0}.', [textoDaFrequencia(frequencia)]));
-  }
-}
-
 function verificarMonitorizacaoAoAbrir() {
   if (!monitorizacao.ativa || !temPlus() || !estado.empresas.length) return;
   const ultima = monitorizacao.verificadaEm
@@ -236,24 +206,21 @@ function ativarMonitorizacao() {
     return;
   }
 
-  const frequencia =
-    document.querySelector('input[name="monitor-frequencia"]:checked')?.value || monitorizacao.frequencia || 'semanal';
-
   abrirFolha({
     titulo: tt('Ligar as novidades sobre as tuas empresas?'),
-    texto: tt('O Veto vai ver {0}, quando abrires a app, se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas. Tudo corre só neste dispositivo.', [textoDaFrequencia(frequencia)]),
+    texto: tt('O Veto vai ver, quando abrires a app e no máximo uma vez por dia, se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas. Tudo corre só neste dispositivo.'),
     lista: [
       [tt('Onde vês as novidades'), tt('Nesta página. Se deres autorização, o browser também te avisa.')],
       [tt('Como desligar'), tt('Quando quiseres, com o botão «Desligar» desta página.')]
     ],
     opcoes: [
-      { label: tt('Ligar'), estilo: 'primary', acao: () => concluirAtivacaoMonitorizacao(frequencia) },
+      { label: tt('Ligar'), estilo: 'primary', acao: () => concluirAtivacaoMonitorizacao() },
       { label: tt('Agora não'), estilo: 'ghost', acao: () => {} }
     ]
   });
 }
 
-async function concluirAtivacaoMonitorizacao(frequencia) {
+async function concluirAtivacaoMonitorizacao() {
   // Os avisos do browser são um extra: sem eles, as novidades aparecem na mesma nesta página
   let avisos = 'Notification' in window ? Notification.permission : 'denied';
   if ('Notification' in window && avisos === 'default') {
@@ -267,7 +234,6 @@ async function concluirAtivacaoMonitorizacao(frequencia) {
   monitorizacao = {
     ...monitorizacao,
     ativa: true,
-    frequencia,
     verificadaEm: new Date().toISOString(),
     empresasConhecidas: empresasMonitorizadas().map((empresa) => empresa.id),
     noticiasConhecidas: noticiasDasMinhasEmpresas().map((noticia) => noticia.id),
@@ -305,19 +271,12 @@ function renderMonitorizacao() {
 
   const ativa = Boolean(monitorizacao.ativa);
 
-  document.querySelectorAll('input[name="monitor-frequencia"]').forEach((input) => {
-    input.checked = input.value === monitorizacao.frequencia;
-  });
-
   // O estado, à vista: Ligado ou Desligado
   const pill = document.getElementById('monitorizacao-pill');
   if (pill) {
     pill.className = `mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${ativa ? 'bg-lime/10 text-lime' : 'bg-slate-800 text-slate-300'}`;
     pill.innerHTML = `<span class="h-1.5 w-1.5 rounded-full ${ativa ? 'bg-lime' : 'bg-slate-500'}"></span>${ativa ? tt('Ligado') : tt('Desligado')}`;
   }
-
-  const ajuda = document.getElementById('monitorizacao-ajuda');
-  if (ajuda) ajuda.textContent = tt('O Veto só verifica quando abres a app, no máximo {0}.', [limiteDaFrequencia()]);
 
   const ultima = monitorizacao.verificadaEm
     ? tt('Última verificação: {0}.', [formatarData(monitorizacao.verificadaEm)])
@@ -327,7 +286,7 @@ function renderMonitorizacao() {
     : '';
 
   estadoEl.textContent = ativa
-    ? [tt('Ligado: verifica {0}, quando abres a app.', [textoDaFrequencia()]), ultima, proxima].filter(Boolean).join(' ')
+    ? [tt('Ligado: verifica quando abres a app, no máximo uma vez por dia.'), ultima, proxima].filter(Boolean).join(' ')
     : (temPlus()
       ? tt('Desligado. Liga para receberes avisos de empresas e notícias novas.')
       : tt('Desligado. Esta função faz parte do Veto+.'));

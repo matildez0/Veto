@@ -363,6 +363,11 @@ const VERSAO = 'prototipo-0.7';
    Configuração
    ========================================================================== */
 const GMAIL_READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+// Enviar um pedido pelo Gmail: o Google só pede esta autorização depois de a pessoa ver o email
+// completo e carregar em «Aceitar e enviar». O email da conta serve para confirmar que o pedido
+// sai da conta onde a empresa foi encontrada.
+const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+const EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.email';
 // Os emails mais recentes da caixa, sem spam, lixo, enviados nem rascunhos
 // (os enviados são teus, não de empresas).
 const GMAIL_QUERY = '-in:spam -in:trash -in:sent -in:drafts -in:chats';
@@ -370,9 +375,16 @@ const GMAIL_MAX_EMAILS = 500;
 const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 // Limite do Gmail por conta: 6.000 unidades por minuto. Ler um email (messages.get) custa 20
 // e listar (messages.list) custa 5, ou seja, cerca de 300 emails por minuto. Ficamos a 90 %.
-const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5 };
+// Enviar um email (messages.send) custa 100.
+const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
+const VERSAO_APP = '1.24';
+const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
+const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
+// O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
+const CAMPOS_DA_CONTA = ['empresas', 'pedidos', 'contas', 'contaSelecionada', 'analisadoEm', 'demo', 'contaEmail', 'emailsAnalisados', 'acompanhadoEm', 'donoVeto', 'donoEmail'];
+const reservasEmMemoria = new Map(); // vale mesmo que o browser não deixe guardar
 const PEDIDOS_GRATIS_POR_DIA = 3;
 
 const multiPartPublicSuffixes = new Set(['co.uk', 'com.au', 'co.nz', 'co.za', 'com.br', 'com.mx', 'com.pt']);
@@ -531,7 +543,6 @@ const MAP_ORDER = ['confirmado', 'atraso', 'espera', 'resolvido', 'sempedido'];
 // Medidas do mapa (em unidades do SVG, que no telemóvel são cerca de 1 px)
 
 const STATUS_LABELS = {
-  get draft() { return tt('Rascunho, ainda não enviado'); },
   get awaiting_confirmation() { return tt('À espera de confirmação: enviaste?'); },
   get sent() { return tt('Enviado (indicado por ti)'); },
   get reply_received() { return tt('Resposta recebida (indicada por ti)'); },
@@ -547,6 +558,10 @@ let filtroSetor = 'todos';
 let filtroTipo = 'todas';
 let modoResultados = 'lista';
 let selecaoMapa = null; // { tipo: 'empresa' | 'terceiro' | 'setor', chave }
+let legendaAberta = true; // «Como ler o mapa» começa aberta; a pessoa pode fechá-la
+let rolarParaMapa = false; // depois de «ver no mapa» noutra página, leva a pessoa ao mapa
+let pedidoParaMostrar = null; // depois de «ver pedido» noutra página, leva a pessoa a esse pedido
+let lote = null; // pedir a uma ou a várias empresas: { passo: 'escolher' | 'rever' | 'enviar' | 'fim', right, selecionadas, envios, erro, onde, unica, conta }
 
 // Cores e medidas do mapa de exposição (a rede)
 const REDE = {
@@ -588,51 +603,58 @@ let animarMapa = true;
 let folhaAberta = false;
 let opcoesFolha = [];
 
+// Junta ao estado o que estava guardado (no arranque, ou a reserva de uma conta quando ela volta a entrar)
+function aplicarEstadoGuardado(guardado) {
+  if (!(guardado && Array.isArray(guardado.empresas) && Array.isArray(guardado.pedidos))) return false;
+  estado = { ...estado, ...guardado };
+  if (!estado.contaSelecionada) estado.contaSelecionada = 'todas';
+  if (!Array.isArray(estado.contas)) {
+    estado.contas = estado.empresas.length
+      ? [{ email: estado.contaEmail || '', empresas: estado.empresas, analisadoEm: estado.analisadoEm, emailsAnalisados: estado.emailsAnalisados || 0 }]
+      : [];
+  }
+  const contaSelecionada = String(estado.contaSelecionada || 'todas');
+  estado.empresas = contaSelecionada.toLowerCase() === 'todas'
+    ? juntarEmpresasDasContas(estado.contas)
+    : (estado.contas.find((conta) => String(conta.email || '').toLowerCase() === contaSelecionada.toLowerCase())?.empresas || []);
+  estado.empresas.forEach((empresa) => {
+    if (!empresa.dpo_email) {
+      empresa.dpo_email = contactoDeExemplo(empresa.domain);
+      empresa.contactExample = true;
+    }
+  });
+  return true;
+}
+
 function carregarEstado() {
   try {
-    const guardado = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    if (guardado && Array.isArray(guardado.empresas) && Array.isArray(guardado.pedidos)) {
-      estado = { ...estado, ...guardado };
-      if (!estado.contaSelecionada) estado.contaSelecionada = 'todas';
-      if (!Array.isArray(estado.contas)) {
-        estado.contas = estado.empresas.length
-          ? [{ email: estado.contaEmail || '', empresas: estado.empresas, analisadoEm: estado.analisadoEm, emailsAnalisados: estado.emailsAnalisados || 0 }]
-          : [];
-      }
-      const contaSelecionada = String(estado.contaSelecionada || 'todas');
-      estado.empresas = contaSelecionada.toLowerCase() === 'todas'
-        ? juntarEmpresasDasContas(estado.contas)
-        : (estado.contas.find((conta) => String(conta.email || '').toLowerCase() === contaSelecionada.toLowerCase())?.empresas || []);
-      estado.empresas.forEach((empresa) => {
-        if (!empresa.dpo_email) {
-          empresa.dpo_email = contactoDeExemplo(empresa.domain);
-          empresa.contactExample = true;
-        }
-      });
-    }
+    aplicarEstadoGuardado(JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null'));
   } catch (erro) {
     // Sem acesso ao armazenamento: a app funciona só em memória.
   }
 }
 
+// O estado como fica guardado: o assunto dos emails nunca é guardado, só fica em memória durante a sessão.
+function estadoSerializavel() {
+  const limparEmpresa = (empresa) => ({
+    ...empresa,
+    evidence: empresa.evidence ? {
+      count: empresa.evidence.count, recentCount: empresa.evidence.recentCount, kinds: empresa.evidence.kinds,
+      firstDate: empresa.evidence.firstDate, lastDate: empresa.evidence.lastDate, sampleDate: empresa.evidence.sampleDate, reason: empresa.evidence.reason,
+      totalRecebidos: empresa.evidence.totalRecebidos, enviados: empresa.evidence.enviados
+    } : null
+  });
+  const empresas = estado.empresas.map(limparEmpresa);
+  const contas = contasAtivas().map((conta) => ({ ...conta, empresas: (conta.empresas || []).map(limparEmpresa) }));
+  return { ...estado, empresas, contas };
+}
+
 function guardarEstado() {
   try {
-    // O assunto dos emails nunca é guardado: só fica em memória durante a sessão.
-    const limparEmpresa = (empresa) => ({
-      ...empresa,
-      evidence: empresa.evidence ? {
-        count: empresa.evidence.count, recentCount: empresa.evidence.recentCount, kinds: empresa.evidence.kinds,
-        firstDate: empresa.evidence.firstDate, lastDate: empresa.evidence.lastDate, sampleDate: empresa.evidence.sampleDate, reason: empresa.evidence.reason,
-        totalRecebidos: empresa.evidence.totalRecebidos, enviados: empresa.evidence.enviados
-      } : null
-    });
-    const empresas = estado.empresas.map(limparEmpresa);
-    const contas = contasAtivas().map((conta) => ({ ...conta, empresas: (conta.empresas || []).map(limparEmpresa) }));
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...estado, empresas, contas }));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(estadoSerializavel()));
   } catch (erro) {
     // Ignorar: sem armazenamento, os dados ficam só nesta sessão.
   }
-
 }
 
 function contasAtivas() {
@@ -683,25 +705,20 @@ const status = document.getElementById('analysis-status');
 
 carregarEstado();
 carregarMonitorizacao();
+console.info('Veto, protótipo:', textoDaVersao());
 const retornoPagamento = tratarRetornoPagamento();
-carregarPlus().then(() => {
-  iniciarSessaoSupabase();
+// Ouve entradas e saídas desde o primeiro momento: mesmo que a subscrição não carregue, o login continua a funcionar
+iniciarSessaoSupabase();
+carregarPlus().catch((error) => {
+  console.error('Não foi possível carregar a subscrição Veto+:', error);
+}).then(() => {
+  // Mesmo sem saber da subscrição, o Início não fica à espera da sessão para sempre
+  sessaoConhecida = true;
   iniciarCheckoutPendente();
   verificarMonitorizacaoAoAbrir();
-  contasRemotas().then((emails) => {
-    emails.forEach((email) => {
-      if (!contasAtivas().some((conta) => conta.email?.toLowerCase() === email.toLowerCase())) {
-        estado.contas.push({ email, empresas: [], analisadoEm: null, emailsAnalisados: 0 });
-      }
-    });
-    guardarEstado();
-    renderTudo();
-  }).catch((error) => {
-    console.error('Não foi possível carregar as contas associadas:', error);
-    renderTudo();
-  });
+  renderTudo();
 }).catch((error) => {
-  console.error('Não foi possível carregar a subscrição Veto+:', error);
+  console.error('Erro ao concluir o arranque:', error);
 });
 if (GOOGLE_CLIENT_ID) {
   document.getElementById('google-client-id').value = GOOGLE_CLIENT_ID;
@@ -743,6 +760,8 @@ document.addEventListener('change', (evento) => {
 });
 const perguntasAbertas = new Set();
 document.addEventListener('toggle', (evento) => {
+  // «Como ler o mapa» fica aberta ou fechada como a pessoa a deixou, mesmo quando o mapa se volta a desenhar
+  if (evento.target.matches?.('#map-legend details')) legendaAberta = evento.target.open;
   const pergunta = evento.target.matches?.('details[data-guia]') && evento.target.open && evento.target.dataset.guia;
   if (!pergunta || perguntasAbertas.has(pergunta)) return;
   perguntasAbertas.add(pergunta);
@@ -762,13 +781,55 @@ document.getElementById('sheet').addEventListener('click', (evento) => {
   fecharFolha();
   if (continuar) continuar();
 });
+// Pedir pelo Veto: escolher empresas, confirmar o endereço, fechar ao clicar fora ou com Esc (exceto a meio do envio)
+const caixaLote = document.getElementById('lote');
+caixaLote.addEventListener('change', (evento) => {
+  if (!lote) return;
+  const alvo = evento.target;
+  const id = alvo.dataset?.loteEmpresa;
+  if (id) {
+    if (alvo.checked) lote.selecionadas.add(id);
+    else lote.selecionadas.delete(id);
+    // Só o rodapé e o "Selecionar todas" mudam: o desenho mantém a posição da lista
+    const rolagem = caixaLote.querySelector('.overflow-y-auto')?.scrollTop || 0;
+    renderLote();
+    const lista = caixaLote.querySelector('.overflow-y-auto');
+    if (lista) lista.scrollTop = rolagem;
+    caixaLote.querySelector(`[data-lote-empresa="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    return;
+  }
+  if (alvo.matches?.('[data-lote-confirmo]')) {
+    lote.confirmado = alvo.checked;
+    lote.erro = '';
+    atualizarEstadoDoLote();
+  }
+});
+caixaLote.addEventListener('input', (evento) => {
+  if (!lote || !evento.target.matches?.('[data-lote-para]')) return;
+  // A pessoa mexeu no endereço: se corrigiu o que o Veto estimou, já não há nada por confirmar
+  lote.envios[0].email = evento.target.value.trim();
+  lote.confirmado = false;
+  atualizarEstadoDoLote();
+});
+caixaLote.addEventListener('keydown', (evento) => {
+  if (evento.key === 'Enter' && lote && evento.target.matches?.('[data-lote-editar]')) {
+    evento.preventDefault();
+    tratarCliqueLote('lote-guardar-email', evento.target);
+  }
+});
+caixaLote.addEventListener('click', (evento) => {
+  if (evento.target.id === 'lote') fecharLote();
+});
+document.addEventListener('keydown', (evento) => {
+  if (evento.key === 'Escape' && lote) fecharLote();
+});
 window.addEventListener('hashchange', renderTudo);
 let esperaRedimensionar = 0;
 window.addEventListener('resize', () => {
   clearTimeout(esperaRedimensionar);
   esperaRedimensionar = setTimeout(() => {
     const largura = document.getElementById('dot-map')?.clientWidth;
-    if (vistaAtual() === 'pedidos' && redeDesenhada && largura && Math.abs(largura - redeDesenhada.larguraPx) > 8) renderPedidos();
+    if (vistaAtual() === 'resultados' && modoResultados === 'mapa' && redeDesenhada && largura && Math.abs(largura - redeDesenhada.larguraPx) > 8) renderMapa();
   }, 200);
 });
 document.addEventListener('visibilitychange', () => {
@@ -776,6 +837,8 @@ document.addEventListener('visibilitychange', () => {
 });
 // O modo exemplo foi retirado: apaga o que tenha ficado guardado de versões anteriores.
 if (estado.demo || estado.pedidos.some((pedido) => pedido.demo)) limparExemplo();
+// Já não há rascunhos: um pedido que não saiu deixa de existir (quem ficou com um, volta a pedi-lo no mapa)
+estado.pedidos = estado.pedidos.filter((pedido) => pedido.status !== 'draft');
 // Prazos antigos (mês + 3 dias) passam a 30 dias depois do envio
 estado.pedidos.forEach((pedido) => { if (pedido.sentAt) pedido.dueDate = estimarPrazo(pedido.sentAt); });
 // Pedidos antigos sem conta: se a empresa só foi encontrada numa conta, o pedido é dessa conta
@@ -804,10 +867,9 @@ setTimeout(verificarPendente, 600);
 /* ==========================================================================
    Análise do Gmail (só cabeçalhos)
    ========================================================================== */
-// O acesso ao Gmail vive só em memória, só durante a análise, e é revogado logo a seguir.
-// Nunca vai para o localStorage nem para o servidor. O envio dos pedidos não usa a API do Gmail
-// (abre-se o Gmail já com o email escrito), por isso não é preciso token nenhum para enviar.
-const GMAIL_TOKEN_MAX_MS = 20 * 60 * 1000; // rede de segurança: se a análise encravar, o acesso cai aos 20 min
+// O acesso ao Gmail vive só em memória, só durante a análise (ou durante o envio de um pedido que a
+// pessoa aceitou) e é revogado logo a seguir. Nunca vai para o localStorage nem para o servidor.
+const GMAIL_TOKEN_MAX_MS = 20 * 60 * 1000; // rede de segurança: se a análise ou o envio encravar, o acesso cai aos 20 min
 const acessoGmail = {
   token: null,
   relogio: 0,
@@ -1148,26 +1210,31 @@ async function listarMensagens(accessToken) {
 // Cada pedido ao Gmail espera pela sua vez para nunca passar do limite por minuto.
 // Se mesmo assim o Gmail disser que passou (por exemplo, por tentativas anteriores),
 // a app espera que a janela de um minuto esvazie e continua.
-async function gmailFetch(path, accessToken, custo = GMAIL_QUOTA.CUSTO_GET, tentativa = 0) {
+// "corpo" (opcional) faz um POST com JSON. "repetirSeFalhar: false" evita repetir um envio que o
+// Gmail pode já ter feito (um erro 5xx não garante que o email não saiu).
+async function gmailFetch(path, accessToken, custo = GMAIL_QUOTA.CUSTO_GET, tentativa = 0, { corpo, repetirSeFalhar = true } = {}) {
   await esperarQuota(custo);
-  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, {
-    headers: { Authorization: `Bearer ${accessToken}` }
-  });
+  const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me${path}`, corpo === undefined
+    ? { headers: { Authorization: `Bearer ${accessToken}` } }
+    : { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) });
   if (response.ok) return response.json();
   const detalhe = await response.json().catch(() => null);
   const motivos = [...(detalhe?.error?.errors || []), ...(detalhe?.error?.details || [])].map((item) => item.reason).filter(Boolean);
   const semQuota = response.status === 429
     || motivos.some((motivo) => /rate_?limit_?exceeded|quota_?exceeded/i.test(motivo))
     || /quota exceeded/i.test(detalhe?.error?.message || '');
+  const opcoes = { corpo, repetirSeFalhar };
   if (semQuota && tentativa < 3) {
     gastosGmail.push({ t: Date.now(), unidades: GMAIL_QUOTA.UNIDADES }); // bloqueia até a janela esvaziar
-    return gmailFetch(path, accessToken, custo, tentativa + 1);
+    return gmailFetch(path, accessToken, custo, tentativa + 1, opcoes);
   }
-  if (response.status >= 500 && tentativa < 3) {
+  if (response.status >= 500 && repetirSeFalhar && tentativa < 3) {
     await dormir(800 * 2 ** tentativa);
-    return gmailFetch(path, accessToken, custo, tentativa + 1);
+    return gmailFetch(path, accessToken, custo, tentativa + 1, opcoes);
   }
-  throw new Error(explicarErroGmail(response.status, motivos, detalhe?.error?.message));
+  const erro = new Error(explicarErroGmail(response.status, motivos, detalhe?.error?.message));
+  erro.estado = response.status;
+  throw erro;
 }
 
 function apagarEmailsEmpresa(empresaId) {
@@ -1613,23 +1680,750 @@ function prepararPedido(empresaId, right, contaEscolhida = '') {
     });
     return;
   }
-  const aberto = estado.pedidos.find((pedido) => pedido.companyId === empresaId && pedido.right === right && !['closed', 'draft'].includes(pedido.status)
+  const aberto = estado.pedidos.find((pedido) => pedido.companyId === empresaId && pedido.right === right && pedido.status !== 'closed'
     && (!conta || !pedido.contaEmail || pedido.contaEmail.toLowerCase() === conta.toLowerCase()));
   if (aberto) mostrarToast(tt('Já tens um pedido de {0} aberto para {1}.', [RIGHTS[right].short.toLowerCase(), empresa.name]));
+  // O email é escrito aqui, dentro da app: a pessoa vê-o completo e escolhe se o Veto o envia
+  // pelo Gmail dela ou se o abre no email dela para o enviar ela.
+  abrirPedidoUnico(empresa, right, conta);
+}
 
+// O caminho manual: abre o pedido no email da pessoa e pergunta depois se o enviou
+function prepararPedidoManual(empresa, right, conta = '', para = '', jaRegistado = false) {
   const agora = new Date().toISOString();
   const pedido = {
-    id: gerarId(), companyId: empresa.id, companyName: empresa.name, companySector: empresa.sector, domain: empresa.domain, email: empresa.dpo_email, contaEmail: conta,
+    id: gerarId(), companyId: empresa.id, companyName: empresa.name, companySector: empresa.sector, domain: empresa.domain, email: para || empresa.dpo_email, contaEmail: conta,
     right, status: 'awaiting_confirmation', createdAt: agora, sentAt: null, dueDate: null,
     replyAt: null, closedAt: null, closeReason: null, outcome: null, holdsData: null, followUpAt: null,
     demo: estado.demo, sentDates: [], timeline: [{ to: 'awaiting_confirmation', at: agora }]
   };
   estado.pedidos.push(pedido);
-  registarEvento('pedido_preparado', { demo: pedido.demo, direito: right, area: empresa.sector, gravidade: gravidadeDe(empresa).chave });
+  // Quem veio do ecrã de revisão já contou como pedido preparado
+  if (!jaRegistado) registarEvento('pedido_preparado', { demo: pedido.demo, direito: right, area: empresa.sector, gravidade: gravidadeDe(empresa).chave });
   // Guardado ANTES de abrir a app de email, para a pergunta "Enviaste?" sobreviver se o browser fechar a página.
   guardarEstado();
   abrirEmail(pedido.email, RIGHTS[right].subject, RIGHTS[right].body(empresa.name), () => marcarNaoEnviado(pedido.id), conta);
   renderTudo();
+}
+
+// De onde veio o contacto usado: catálogo da equipa, escrito pela pessoa ou ainda por verificar
+function origemDoContacto(empresa) {
+  if (empresa.contactUser) return 'utilizador';
+  if (empresa.contactExample) return 'exemplo';
+  return 'veto';
+}
+
+/* ==========================================================================
+   Pedir pelo Veto: o email escreve-se aqui, dentro da app
+   - Uma empresa: vês o email completo e escolhes entre deixar o Veto enviá-lo pelo teu Gmail
+     ou abri-lo no teu email para o enviares tu.
+   - Várias empresas: o mesmo direito, um email a cada empresa, depois de veres o que sai.
+   O Google só pede autorização no clique em «Aceitar e enviar»; o Veto cancela-a logo a seguir.
+   ========================================================================== */
+// Um endereço que ninguém confirmou: o Veto estima-o a partir do domínio da empresa
+function contactoEstimado(empresa) {
+  return Boolean(empresa?.contactExample && !empresa?.contactUser);
+}
+
+const EMAIL_SEGURO = /^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[a-z]{2,}$/i;
+function enderecoValido(email) {
+  return EMAIL_SEGURO.test(String(email || '').trim());
+}
+
+// Guarda o endereço que a pessoa confirmou ou corrigiu, em todas as contas onde a empresa aparece
+function definirContacto(empresaId, email) {
+  const aplicar = (empresa) => {
+    if (!empresa || empresa.id !== empresaId) return;
+    empresa.dpo_email = email;
+    empresa.contactUser = true;
+    empresa.contactExample = false;
+  };
+  estado.empresas.forEach(aplicar);
+  contasAtivas().forEach((conta) => (conta.empresas || []).forEach(aplicar));
+  guardarEstado();
+}
+
+// A conta de onde saem os pedidos a várias empresas: a escolhida no ecrã ou a única que existe
+function contaDoLote() {
+  const escolhida = String(estado.contaSelecionada || 'todas');
+  return escolhida.toLowerCase() !== 'todas' ? escolhida : contaUnica();
+}
+
+// Empresas que podem entrar num envio a várias, com o motivo por que algumas ficam de fora
+function empresasParaLote(right, conta = '') {
+  const daConta = (email) => !conta || String(email || '').toLowerCase() === conta.toLowerCase();
+  return visiveis()
+    .filter((empresa) => !conta || contasDaEmpresa(empresa.id).some(daConta))
+    .map((empresa) => {
+      const aberto = estado.pedidos.some((pedido) => pedido.companyId === empresa.id && pedido.right === right && pedido.status !== 'closed'
+        && (!pedido.contaEmail || daConta(pedido.contaEmail)));
+      let fora = '';
+      if (aberto) fora = 'aberto';
+      else if (empresa.privacyForm) fora = 'formulario';
+      else if (!empresa.dpo_email) fora = 'sem_contacto';
+      return { empresa, fora, gravidade: gravidadeDe(empresa).chave, estimado: contactoEstimado(empresa) };
+    })
+    .sort((a, b) => SEVERITY_ORDER.indexOf(a.gravidade) - SEVERITY_ORDER.indexOf(b.gravidade) || a.empresa.name.localeCompare(b.empresa.name));
+}
+
+function abrirLote(onde = 'pedidos', right = 'access') {
+  if (!temPedidoDisponivelHoje()) {
+    mostrarLimitePedidosAtingido();
+    return;
+  }
+  lote = { passo: 'escolher', tipo: 'novo', right, selecionadas: new Set(), envios: [], erro: '', onde, unica: false, conta: contaDoLote(), confirmado: false, editar: '', editarValor: '' };
+  registarEvento('lote_aberto', { onde });
+  mostrarLote();
+}
+
+function mostrarLote() {
+  esconderAvisoAutomatico();
+  const caixa = document.getElementById('lote');
+  caixa.classList.remove('hidden');
+  caixa.classList.add('flex');
+  renderLote();
+  document.getElementById('lote-painel').focus({ preventScroll: true });
+}
+
+function fecharLote() {
+  if (!lote || lote.passo === 'enviar') return; // a meio do envio, a janela fica aberta
+  const acabou = lote.passo === 'fim';
+  lote = null;
+  const caixa = document.getElementById('lote');
+  caixa.classList.add('hidden');
+  caixa.classList.remove('flex');
+  document.getElementById('lote-painel').innerHTML = '';
+  if (acabou) renderTudo();
+  retomarVerificacao();
+}
+
+// Peças comuns a todos os passos da janela
+function pecasDoLote() {
+  const fechar = lote.passo === 'enviar' ? '' : `<button data-action="lote-fechar" type="button" aria-label="${tt('Fechar')}" class="-mr-1 -mt-1 shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"><svg viewBox="0 0 24 24" class="h-5 w-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`;
+  return {
+    topo: (titulo, texto) => `
+      <div class="flex items-start justify-between gap-3 px-5 pt-5 lg:px-7 lg:pt-7">
+        <div class="min-w-0">
+          <h2 id="lote-titulo" class="font-display text-lg font-semibold leading-snug">${titulo}</h2>
+          ${texto ? `<p class="mt-1 text-sm leading-5 text-mist">${texto}</p>` : ''}
+        </div>
+        ${fechar}
+      </div>`,
+    rodape: (botoes) => `<div class="flex flex-col-reverse gap-2 border-t border-slate-800 px-5 py-4 lg:flex-row lg:justify-end lg:px-7">${botoes}</div>`,
+    botao: (acao, texto, estilo, extra = '') => `<button data-action="${acao}" type="button" ${extra} class="rounded-xl px-4 py-3 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-40 ${estilo === 'primary' ? 'bg-white text-ink' : estilo === 'secondary' ? 'bg-slate-800 text-slate-100' : 'text-slate-400'}">${texto}</button>`,
+    erro: lote.erro ? `<p role="alert" class="mt-4 rounded-xl border border-rose-400/30 bg-rose-400/10 px-3 py-2.5 text-xs leading-5 text-rose-100">${esc(lote.erro)}</p>` : '',
+    contar: (n, um, varios) => `${n} ${plural(n, um, varios)}`
+  };
+}
+
+function renderLote() {
+  if (!lote) return;
+  const painel = document.getElementById('lote-painel');
+  const pecas = pecasDoLote();
+  if (lote.passo === 'escolher') painel.innerHTML = loteEscolher(pecas, painel);
+  else if (lote.passo === 'rever') painel.innerHTML = loteRever(pecas);
+  else if (lote.passo === 'enviar') painel.innerHTML = loteEnviar(pecas);
+  else painel.innerHTML = loteFim(pecas);
+  atualizarEstadoDoLote();
+}
+
+// Passo 1 (só no envio a várias): que direito e a que empresas
+function loteEscolher({ topo, rodape, botao, erro, contar }, painel) {
+  const direito = RIGHTS[lote.right];
+  const contas = contasAtivas().filter((item) => item.email);
+  const precisaConta = !lote.conta && contas.length > 1;
+  const todas = precisaConta ? [] : empresasParaLote(lote.right, lote.conta);
+  const prontas = todas.filter((item) => !item.fora);
+  const fora = todas.filter((item) => item.fora);
+  const restantes = pedidosRestantesHoje();
+  // Sai da seleção quem deixou de poder ir (por exemplo, ao mudar de direito) e o que passar do limite grátis
+  lote.selecionadas.forEach((id) => { if (!prontas.some((item) => item.empresa.id === id)) lote.selecionadas.delete(id); });
+  [...lote.selecionadas].slice(Number.isFinite(restantes) ? restantes : lote.selecionadas.size).forEach((id) => lote.selecionadas.delete(id));
+  const n = lote.selecionadas.size;
+  // "Fora deste envio" e "Ver o texto" ficam como estavam
+  const detalhesFora = painel.querySelector('details[data-lote-fora]');
+  const foraAberto = detalhesFora ? detalhesFora.open : !prontas.length;
+  const textoAberto = Boolean(painel.querySelector('details[data-lote-texto]')?.open);
+
+  const linha = ({ empresa, gravidade, estimado }) => {
+    if (lote.editar === empresa.id) {
+      return `<div class="border-b border-slate-800 py-3 last:border-b-0">
+        <label class="block text-xs font-semibold text-slate-300" for="lote-email-novo">${tt('Email de privacidade da {0}', [esc(empresa.name)])}</label>
+        <input id="lote-email-novo" data-lote-editar="${esc(empresa.id)}" type="email" value="${esc(lote.editarValor)}" inputmode="email" autocomplete="off" spellcheck="false"
+          class="mt-1.5 w-full rounded-lg border border-slate-700 bg-ink px-3 py-2 text-sm outline-none focus:border-lime">
+        <p class="mt-1 text-[11px] leading-4 text-mist">${tt('Costuma estar na política de privacidade da empresa.')}</p>
+        <div class="mt-2 flex gap-2">
+          <button data-action="lote-guardar-email" type="button" class="rounded-lg bg-white px-3 py-1.5 text-[11px] font-bold text-ink">${tt('Guardar')}</button>
+          <button data-action="lote-cancelar-email" type="button" class="rounded-lg px-3 py-1.5 text-[11px] font-semibold text-slate-400">${tt('Cancelar')}</button>
+        </div>
+      </div>`;
+    }
+    const marcada = lote.selecionadas.has(empresa.id);
+    const bloqueada = !marcada && n >= restantes;
+    return `<div class="flex items-center gap-3 border-b border-slate-800 py-2.5 last:border-b-0 ${bloqueada ? 'opacity-40' : ''}">
+      <label class="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+        <input type="checkbox" data-lote-empresa="${esc(empresa.id)}" class="h-4 w-4 shrink-0 accent-lime"${marcada ? ' checked' : ''}${bloqueada ? ' disabled' : ''}>
+        <span class="min-w-0 flex-1">
+          <span class="flex items-center gap-1.5 text-sm font-semibold"><span class="truncate">${esc(empresa.name)}</span><span class="text-slate-500" title="${esc((SECTORS[empresa.sector] || SECTORS.outros).label)}">${icone(empresa.sector || 'outros', 'h-3.5 w-3.5')}</span></span>
+          <span class="mt-0.5 flex items-center gap-1.5 text-xs text-mist">${iconeGravidade(gravidade, 8)}<span class="truncate">${esc(empresa.dpo_email)}</span>${estimado ? `<span class="shrink-0 rounded-full bg-amber-400/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">${tt('por confirmar')}</span>` : ''}</span>
+        </span>
+      </label>
+      <button data-action="lote-indicar" data-id="${esc(empresa.id)}" type="button" class="shrink-0 text-[11px] font-semibold text-slate-400 underline decoration-slate-700 underline-offset-4">${tt('Mudar email')}</button>
+    </div>`;
+  };
+  const motivos = {
+    aberto: tt('Já tens um pedido de {0} aberto', [direito.short.toLowerCase()]),
+    formulario: tt('Só aceita o formulário dela: pede-lhe no mapa'),
+    sem_contacto: tt('Sem contacto de privacidade')
+  };
+  const linhaFora = ({ empresa, fora: motivo }) => `
+    <div class="flex items-center gap-3 border-b border-slate-800 py-2.5 last:border-b-0">
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-sm font-semibold text-slate-300">${esc(empresa.name)}</span>
+        <span class="mt-0.5 block text-xs text-mist">${motivos[motivo]}</span>
+      </span>
+      ${motivo === 'sem_contacto' ? `<button data-action="lote-indicar" data-id="${esc(empresa.id)}" type="button" class="shrink-0 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-bold text-slate-200">${tt('Indicar email')}</button>` : ''}
+    </div>`;
+
+  const limite = !temPlus() ? (restantes > 0
+    ? `<p class="mt-5 rounded-xl bg-ink/70 px-3 py-2.5 text-xs leading-5 text-slate-300">${tt('No plano grátis podes enviar mais {0} {1} hoje.', [restantes, plural(restantes, tt('pedido'), tt('pedidos'))])}</p>`
+    : `<p class="mt-5 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-xs leading-5 text-amber-100">${tt('Já usaste os pedidos grátis de hoje. {0}', [textoLimitePedidos()])}</p>`) : '';
+  const escolhaDeConta = contas.length > 1 ? `
+    <p class="mt-5 text-xs font-semibold text-slate-400">${tt('De que conta?')}</p>
+    <div class="mt-2 flex flex-wrap gap-2">
+      ${contas.map((item) => `<button data-action="lote-conta" data-account="${esc(item.email)}" type="button" aria-pressed="${item.email.toLowerCase() === (lote.conta || '').toLowerCase()}"
+        class="rounded-lg px-3 py-2 text-xs font-semibold ${item.email.toLowerCase() === (lote.conta || '').toLowerCase() ? 'bg-lime text-ink' : 'border border-slate-700 text-slate-300'}">${esc(item.email)}</button>`).join('')}
+    </div>
+    <p class="mt-2 text-[11px] leading-4 text-mist">${tt('O pedido tem de sair da conta onde a empresa foi encontrada.')}</p>` : '';
+
+  return `
+    ${topo(tt('Pedir a várias empresas'), lote.conta
+      ? tt('O mesmo pedido, um email a cada empresa, enviado do teu Gmail ({0}). Antes de sair, vês tudo o que vai ser enviado.', [esc(lote.conta)])
+      : tt('O mesmo pedido, um email a cada empresa, enviado do teu Gmail. Antes de sair, vês tudo o que vai ser enviado.'))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+      ${erro}
+      ${limite}
+      ${escolhaDeConta}
+      <p class="mt-5 text-xs font-semibold text-slate-400">${tt('O que pedes')}</p>
+      <div class="mt-2 grid grid-cols-2 gap-2">
+        ${DIREITOS_NO_MAPA.map(({ right, titulo, frase }) => `
+          <button data-action="lote-direito" data-right="${right}" type="button" aria-pressed="${right === lote.right}"
+            class="flex flex-col rounded-xl border p-3 text-left transition ${right === lote.right ? 'border-lime bg-lime/10' : 'border-slate-800 bg-ink/60 hover:border-slate-600'}">
+            <span class="text-sm font-semibold">${titulo}</span>
+            <span class="mt-1 text-xs leading-4 text-mist">${frase}</span>
+          </button>`).join('')}
+      </div>
+      <details data-lote-texto class="mt-3 rounded-xl border border-slate-800 px-3"${textoAberto ? ' open' : ''}>
+        <summary class="cursor-pointer py-2.5 text-xs font-semibold text-slate-300">${tt('Ver o texto do email')}</summary>
+        <p class="text-xs leading-4 text-mist">${tt('Assunto:')} ${esc(direito.subject)}</p>
+        <div class="mb-3 mt-2 max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-ink/70 p-3 text-xs leading-5 text-slate-200">${esc(direito.body(tt('[nome da empresa]')))}</div>
+      </details>
+      <div class="mt-6 flex items-end justify-between gap-3">
+        <p class="text-xs font-semibold text-slate-400">${tt('A quem')} · ${contar(prontas.length, tt('empresa com email'), tt('empresas com email'))}</p>
+        ${prontas.length && restantes > 1 ? `<button data-action="lote-todas" type="button" class="shrink-0 text-xs font-semibold text-lime">${n === Math.min(prontas.length, restantes) ? tt('Limpar a seleção') : tt('Selecionar todas')}</button>` : ''}
+      </div>
+      <div class="mt-1">${prontas.length ? prontas.map(linha).join('') : `<p class="py-4 text-center text-xs text-mist">${precisaConta ? tt('Escolhe a conta para veres as empresas.') : tt('Nenhuma empresa com email para este pedido.')}</p>`}</div>
+      ${fora.length ? `
+        <details data-lote-fora class="mt-5 rounded-xl border border-slate-800 px-3"${foraAberto ? ' open' : ''}>
+          <summary class="cursor-pointer py-2.5 text-xs font-semibold text-slate-400">${tt('Fora deste envio')} · ${fora.length}</summary>
+          <div class="pb-1">${fora.map(linhaFora).join('')}</div>
+        </details>` : ''}
+    </div>
+    ${rodape(!temPlus() && restantes === 0
+      ? botao('lote-plus', tt('Conhecer o Veto+'), 'primary')
+      : botao('lote-rever', n ? tt('Rever {0}', [contar(n, tt('pedido'), tt('pedidos'))]) : tt('Escolhe as empresas'), 'primary', n ? '' : 'disabled'))}`;
+}
+
+// O endereço de um envio conta como "por confirmar" enquanto for o que o Veto estimou e ninguém o mexeu
+function estimadoNoLote(envio) {
+  return Boolean(envio.estimado) && envio.email === envio.original;
+}
+
+// Passo 2: o email completo, como vai sair. Com uma só empresa, tem aqui a escolha entre o Veto o enviar ou a pessoa o enviar.
+function loteRever({ topo, rodape, botao, erro, contar }) {
+  const direito = RIGHTS[lote.right];
+  const envios = lote.envios;
+  const primeira = envios[0];
+  const unica = Boolean(lote.unica);
+  const tipo = lote.tipo || 'novo';
+  const email = textoDoEmail(lote, primeira.nome);
+  const conta = lote.conta;
+  const estimados = envios.filter(estimadoNoLote);
+  const nEmails = envios.length === 1 ? tt('este email') : tt('estes {0} emails', [envios.length]);
+  const linhaDoEmail = (rotulo, conteudo, ultima = false) => `
+    <div class="grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-x-2 px-4 ${ultima ? '' : 'border-b border-slate-800'} py-2.5 text-sm">
+      <span class="text-xs text-mist">${rotulo}</span>${conteudo}
+    </div>`;
+  const campoPara = unica
+    ? `<input data-lote-para type="email" value="${esc(primeira.email)}" inputmode="email" autocomplete="off" spellcheck="false" aria-label="${tt('Email da empresa')}"
+        class="w-full min-w-0 rounded-lg border border-slate-700 bg-ink px-2.5 py-1.5 text-sm font-semibold outline-none focus:border-lime">`
+    : `<ul class="max-h-36 overflow-y-auto">
+        ${envios.map((envio) => `<li class="flex items-baseline justify-between gap-3 py-1"><span class="truncate font-semibold">${esc(envio.nome)}</span><span class="truncate text-xs text-mist">${esc(envio.email)}${estimadoNoLote(envio) ? ` · ${tt('por confirmar')}` : ''}</span></li>`).join('')}
+      </ul>`;
+  const aviso = estimados.length ? `
+    <div data-lote-confirmar class="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-3 text-xs leading-5 text-amber-100">
+      <p><span class="font-semibold">${unica ? tt('Endereço estimado pelo Veto.') : tt('{0} endereços estimados pelo Veto.', [estimados.length])}</span> ${tt('Ainda não o(s) verificámos. Confirma na política de privacidade da empresa e corrige o que for preciso.')}</p>
+      <label class="mt-2.5 flex cursor-pointer items-start gap-2.5 font-semibold text-slate-100">
+        <input type="checkbox" data-lote-confirmo class="mt-0.5 h-4 w-4 shrink-0 accent-lime"${lote.confirmado ? ' checked' : ''}>
+        <span>${unica ? tt('Confirmo que este é o email de privacidade da {0}', [esc(primeira.nome)]) : tt('Confirmo que estes endereços são os emails de privacidade das empresas')}</span>
+      </label>
+    </div>` : '';
+  const apagamento = lote.right === 'erasure' && tipo !== 'insistencia' ? `<p class="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-xs leading-5 text-amber-100">${unica
+    ? tt('Se ainda usas a tua conta na {0}, pensa bem: o apagamento pode fechá-la.', [esc(primeira.nome)])
+    : tt('Se ainda usas alguma destas contas, volta atrás e tira-a da lista: o apagamento pode fechá-la.')}</p>` : '';
+  return `
+    ${unica
+      ? topo(tipo === 'insistencia' ? tt('Insistência à {0}', [esc(primeira.nome)])
+        : tipo === 'reenvio' ? tt('Enviar outra vez o pedido de {0} à {1}', [esc(direito.short.toLowerCase()), esc(primeira.nome)])
+        : tt('Pedido de {0} à {1}', [esc(direito.short.toLowerCase()), esc(primeira.nome)]), tt('Vê o email completo antes de sair. O Veto envia-o pelo teu Gmail ou, se preferires, abres no teu email e envias tu.'))
+      : topo(tt('Confirma o que vai ser enviado'), tt('Depois de aceitares, o Veto envia {0} pelo teu Gmail, sem mais perguntas.', [nEmails]))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+      ${erro}
+      <div class="mt-4 overflow-hidden rounded-2xl border border-slate-700 bg-ink/50">
+        ${linhaDoEmail(tt('De'), `<span class="truncate font-semibold">${conta ? esc(conta) : tt('A conta que escolheres no Google')}</span>`)}
+        ${linhaDoEmail(tt('Para'), campoPara)}
+        ${linhaDoEmail(tt('Assunto'), `<span class="font-semibold leading-5">${esc(email.assunto)}</span>`)}
+        <div class="max-h-64 overflow-y-auto whitespace-pre-wrap px-4 py-3.5 text-[13px] leading-6 text-slate-200">${esc(email.corpo)}</div>
+      </div>
+      ${envios.length > 1 ? `<p class="mt-2 text-xs leading-4 text-mist">${tt('Texto do email à {0}. Em cada email muda só o nome da empresa.', [esc(primeira.nome)])}</p>` : ''}
+      ${aviso}
+      ${apagamento}
+      <p class="mt-4 flex gap-2.5 rounded-xl bg-ink/70 px-3 py-2.5 text-xs leading-5 text-slate-300"><span class="mt-0.5 text-lime">${icone('cadeado', 'h-4 w-4')}</span><span>${tt('O Google vai pedir-te autorização para enviar emails em teu nome. O Veto usa-a só para {0} e cancela-a logo a seguir. As cópias ficam na tua pasta Enviados e as respostas chegam à tua caixa de entrada.', [nEmails])}</span></p>
+    </div>
+    ${rodape(unica
+      ? `${botao('lote-manual', tt('Abrir no meu email'), 'secondary')}${botao('lote-enviar', tt('Aceitar e enviar'), 'primary')}`
+      : `${botao('lote-voltar', tt('Voltar'), 'ghost')}${botao('lote-enviar', tt('Aceitar e enviar {0}', [contar(envios.length, tt('pedido'), tt('pedidos'))]), 'primary')}`)}`;
+}
+
+// Estado dos botões do passo 2 (sem redesenhar, para não perder o cursor no campo do email)
+function atualizarEstadoDoLote() {
+  if (!lote || lote.passo !== 'rever') return;
+  const painel = document.getElementById('lote-painel');
+  const faltaConfirmar = lote.envios.some(estimadoNoLote) && !lote.confirmado;
+  const semEndereco = lote.envios.some((envio) => !String(envio.email || '').trim());
+  const enviar = painel.querySelector('[data-action="lote-enviar"]');
+  if (enviar) {
+    // Sem confirmação o botão fica mais apagado mas continua a responder: ao tocar nele, mostramos o que falta
+    enviar.disabled = semEndereco;
+    enviar.setAttribute('aria-disabled', String(faltaConfirmar || semEndereco));
+    enviar.classList.toggle('opacity-50', faltaConfirmar && !semEndereco);
+  }
+  const manual = painel.querySelector('[data-action="lote-manual"]');
+  if (manual) manual.disabled = semEndereco;
+  const aviso = painel.querySelector('[data-lote-confirmar]');
+  if (aviso) aviso.classList.toggle('hidden', !lote.envios.some(estimadoNoLote));
+  const caixa = painel.querySelector('[data-lote-confirmo]');
+  if (caixa) caixa.checked = lote.confirmado;
+}
+
+// Passo 3: a enviar, uma linha por empresa
+function listaDeEnvios() {
+  const estadoDoEnvio = {
+    espera: `<span class="text-xs text-slate-500">${tt('Na fila')}</span>`,
+    a_enviar: `<span class="text-xs font-semibold text-slate-200"><span class="animate-pulse">${tt('A enviar')}</span></span>`,
+    enviado: `<span class="flex items-center gap-1 text-xs font-semibold text-lime"><svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>${tt('Enviado')}</span>`,
+    falhou: `<span class="text-xs font-semibold text-rose-200">${tt('Não enviado')}</span>`
+  };
+  return `<ul class="mt-4 rounded-xl border border-slate-800 px-3" aria-live="polite">
+    ${lote.envios.map((envio) => `<li class="border-b border-slate-800 py-2.5 last:border-b-0">
+      <div class="flex items-center justify-between gap-3"><span class="truncate text-sm font-semibold">${esc(envio.nome)}</span>${estadoDoEnvio[envio.estado]}</div>
+      ${envio.motivo ? `<p class="mt-1 text-xs leading-4 text-rose-100/80">${esc(envio.motivo)}</p>` : ''}
+    </li>`).join('')}
+  </ul>`;
+}
+
+function loteEnviar({ topo }) {
+  const feitos = lote.envios.filter((envio) => ['enviado', 'falhou'].includes(envio.estado)).length;
+  return `
+    ${lote.unica
+      ? topo(tt('A enviar o pedido'), tt('Não feches esta página até terminar.'))
+      : topo(tt('A enviar os pedidos'), tt('{0} de {1}. Não feches esta página até terminar.', [feitos, lote.envios.length]))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-6 lg:px-7">${listaDeEnvios()}</div>`;
+}
+
+// Passo 4: o que aconteceu com cada pedido
+function loteFim({ topo, rodape, botao, contar }) {
+  const enviados = lote.envios.filter((envio) => envio.estado === 'enviado').length;
+  const falhados = lote.envios.filter((envio) => envio.estado === 'falhou');
+  const prazo = (lote.pedidoId ? obterPedido(lote.pedidoId) : estado.pedidos.find((pedido) => pedido.lote === lote.id))?.dueDate;
+  if (lote.unica) {
+    const nome = esc(lote.envios[0].nome);
+    const insistencia = lote.tipo === 'insistencia';
+    return `
+      ${topo(enviados ? (insistencia ? tt('Insistência enviada à {0}', [nome]) : lote.tipo === 'reenvio' ? tt('Pedido enviado outra vez à {0}', [nome]) : tt('Pedido enviado à {0}', [nome])) : tt('O pedido não saiu'),
+        enviados ? (insistencia ? tt('Acompanha a resposta na página Pedidos.') : tt('A {0} tem até {1} para responder. Acompanha-o na página Pedidos.', [nome, formatarData(prazo)])) : tt('Vê o motivo abaixo. Podes tentar de novo ou abri-lo no teu email.'))}
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+        ${listaDeEnvios()}
+        ${enviados ? `<button data-action="lote-gmail" type="button" class="mt-4 text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${tt('Ver o email enviado no Gmail')}</button>` : ''}
+      </div>
+      ${rodape(enviados
+        ? `${botao('lote-fechar', tt('Continuar aqui'), 'secondary')}${botao('lote-pedidos', tt('Ver os pedidos'), 'primary')}`
+        : `${botao('lote-manual', tt('Abrir no meu email'), 'ghost')}${botao('lote-repetir', tt('Tentar de novo'), 'primary')}`)}`;
+  }
+  return `
+    ${topo(enviados === lote.envios.length ? contar(enviados, tt('pedido enviado'), tt('pedidos enviados')) : tt('{0} de {1} pedidos enviados', [enviados, lote.envios.length]),
+      enviados ? tt('As empresas têm até {0} para responder. Acompanha-os na página Pedidos.', [formatarData(prazo)]) : tt('Nenhum pedido saiu. Vê o motivo abaixo.'))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+      ${listaDeEnvios()}
+      ${enviados ? `<button data-action="lote-gmail" type="button" class="mt-4 text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${tt('Ver os emails enviados no Gmail')}</button>` : ''}
+    </div>
+    ${rodape(`${falhados.length ? botao('lote-repetir', falhados.length === 1 ? tt('Tentar de novo o que falhou') : tt('Tentar de novo os {0} que falharam', [falhados.length]), 'ghost') : ''}${enviados ? botao('lote-pedidos', tt('Ver os pedidos'), 'primary') : botao('lote-fechar', tt('Fechar'), 'primary')}`)}`;
+}
+
+function envioDaEmpresa(empresa, email) {
+  return { id: empresa.id, nome: empresa.name, email, original: email, estimado: contactoEstimado(empresa), estado: 'espera', motivo: '' };
+}
+
+// Pedido a uma empresa: o mesmo ecrã de confirmação do envio a várias, com o email completo
+function abrirPedidoUnico(empresa, right, conta) {
+  lote = {
+    passo: 'rever', tipo: 'novo', right, selecionadas: new Set([empresa.id]), erro: '', onde: 'empresa', unica: true, conta: conta || '',
+    confirmado: false, editar: '', editarValor: '', envios: [envioDaEmpresa(empresa, empresa.dpo_email)]
+  };
+  registarEvento('pedido_preparado', { demo: false, direito: right, area: empresa.sector, gravidade: gravidadeDe(empresa).chave, canal: 'email', contacto: origemDoContacto(empresa), vista: vistaAtual() });
+  mostrarLote();
+}
+
+// Um pedido que já existe e vai sair outra vez («Enviar novamente») ou levar uma insistência (a empresa não respondeu).
+// É o mesmo ecrã: o email escreve-se aqui e a pessoa escolhe se o Veto o envia ou se o envia ela.
+function abrirPedidoExistente(pedido, tipo) {
+  const empresa = obterEmpresa(pedido.companyId) || { id: pedido.companyId, name: pedido.companyName };
+  const email = String(pedido.email || empresa.dpo_email || '').trim();
+  lote = {
+    passo: 'rever', tipo, pedidoId: pedido.id, right: pedido.right, selecionadas: new Set([pedido.companyId]), erro: '', onde: 'pedidos', unica: true,
+    conta: contaDoPedido(pedido) || '', confirmado: false, editar: '', editarValor: '', envios: [envioDaEmpresa(empresa, email)]
+  };
+  mostrarLote();
+}
+
+function corpoDaInsistencia(pedido) {
+  return tt('Exmos. Senhores da {0},\n\nNo dia {1}, enviei-vos, a partir deste endereço de email, um pedido ao abrigo do {2} do RGPD. O prazo de um mês previsto no artigo 12.º, n.º 3, do RGPD terminou sem resposta.\n\nSolicito resposta com a maior brevidade. Na falta dela, reservo-me o direito de apresentar queixa à Comissão Nacional de Proteção de Dados (CNPD).\n\nCom os melhores cumprimentos.', [pedido.companyName, formatarData(pedido.sentAt), RIGHTS[pedido.right].article]);
+}
+
+// Assunto e texto do email do compositor: o pedido (novo ou outra vez) ou a insistência
+function textoDoEmail(alvo, nome) {
+  const direito = RIGHTS[alvo.right];
+  const pedido = alvo.pedidoId ? obterPedido(alvo.pedidoId) : null;
+  if (alvo.tipo === 'insistencia' && pedido) return { assunto: `${tt('Insistência:')} ${direito.subject}`, corpo: corpoDaInsistencia(pedido) };
+  return { assunto: direito.subject, corpo: direito.body(nome) };
+}
+
+// O que fica registado num pedido que já existia quando o email volta a sair (pelo Veto, ou pela pessoa)
+function registarSaidaDoPedido(pedidoId, tipo, { email = '', conta = '', thread = '', via = 'veto' } = {}) {
+  const pedido = obterPedido(pedidoId);
+  if (!pedido) return;
+  const agora = new Date().toISOString();
+  if (email) pedido.email = email;
+  if (conta && !pedido.contaEmail) pedido.contaEmail = conta;
+  if (thread) pedido.gmailThreadId = thread;
+  if (via === 'veto') pedido.via = 'veto';
+  if (tipo === 'insistencia') {
+    pedido.followUpAt = agora;
+    pedido.timeline.push({ to: 'follow_up', at: agora });
+  } else if (pedido.status === 'awaiting_confirmation') {
+    // O pedido que estava por confirmar acabou de sair: o prazo começa agora
+    pedido.status = 'sent';
+    pedido.sentAt = agora;
+    pedido.dueDate = estimarPrazo(agora);
+    pedido.sentDates = [agora];
+    pedido.timeline.push({ to: 'sent', at: agora });
+    registarEvento('pedido_enviado', { demo: false, direito: pedido.right, area: pedido.companySector, canal: 'email', app: via, contacto: origemDoContacto(obterEmpresa(pedido.companyId) || {}) });
+  } else {
+    pedido.sentDates = [...new Set([...(pedido.sentDates || []), agora])];
+    registarEvento('pedido_reenviado', { direito: pedido.right, area: pedido.companySector });
+  }
+  guardarEstado();
+}
+
+function reverLote(empresasIds = [...lote.selecionadas]) {
+  lote.envios = empresasIds.map(obterEmpresa).filter((empresa) => empresa?.dpo_email).map((empresa) => envioDaEmpresa(empresa, empresa.dpo_email));
+  if (!lote.envios.length) return;
+  lote.passo = 'rever';
+  lote.erro = '';
+  lote.confirmado = false;
+  registarEvento('lote_revisto', { direito: lote.right, pedidos: lote.envios.length });
+  renderLote();
+}
+
+// Chamado no clique em «Aceitar e enviar»: o Google só abre a janela de autorização num clique
+function aceitarLote() {
+  if (!lote || lote.passo !== 'rever') return;
+  const invalido = lote.envios.find((envio) => !enderecoValido(envio.email));
+  if (invalido) {
+    lote.erro = tt('O email da {0} não parece válido. Corrige-o e tenta outra vez.', [invalido.nome]);
+    renderLote();
+    return;
+  }
+  if (lote.envios.some(estimadoNoLote) && !lote.confirmado) {
+    // Leva a pessoa à caixa que falta marcar, em vez de só dizer que falta alguma coisa
+    const aviso = document.querySelector('#lote-painel [data-lote-confirmar]');
+    aviso?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    aviso?.classList.add('ring-2', 'ring-amber-300');
+    setTimeout(() => aviso?.classList.remove('ring-2', 'ring-amber-300'), 1800);
+    return;
+  }
+  if (lote.tipo !== 'insistencia' && pedidosRestantesHoje() < lote.envios.length) {
+    lote.erro = tt('Já usaste os pedidos grátis de hoje. {0}', [textoLimitePedidos()]);
+    renderLote();
+    return;
+  }
+  lote.erro = '';
+  const atual = lote;
+  autorizarGmail([GMAIL_SEND_SCOPE, EMAIL_SCOPE], lote.conta, (token) => enviarLote(token, atual), (mensagem) => {
+    if (lote !== atual) return;
+    atual.erro = `${mensagem} ${tt('Nenhum pedido foi enviado.')}`;
+    registarEvento('lote_interrompido', { motivo: 'autorizacao' });
+    renderLote();
+  });
+}
+
+async function enviarLote(token, atual) {
+  let conta = '';
+  try {
+    conta = await confirmarConta(token, atual.conta);
+  } catch (erro) {
+    acessoGmail.revogar();
+    atual.erro = `${erro.message} ${tt('Nenhum pedido foi enviado.')}`;
+    registarEvento('lote_interrompido', { motivo: 'conta' });
+    if (lote === atual) renderLote();
+    return;
+  }
+  atual.id = gerarId();
+  atual.passo = 'enviar';
+  renderLote();
+  // Um de cada vez: cada email só sai depois de o anterior estar confirmado
+  for (const envio of atual.envios) {
+    envio.estado = 'a_enviar';
+    envio.motivo = '';
+    renderLote();
+    const empresa = obterEmpresa(envio.id);
+    try {
+      const { assunto, corpo } = textoDoEmail(atual, envio.nome);
+      const resposta = await gmailFetch('/messages/send', token, GMAIL_QUOTA.CUSTO_SEND, 0, {
+        corpo: { raw: mensagemRaw(envio.email, assunto, corpo) },
+        repetirSeFalhar: false
+      });
+      // O endereço que a pessoa confirmou ou corrigiu fica guardado para os próximos pedidos
+      if (estimadoNoLote(envio) || envio.email !== envio.original) definirContacto(envio.id, envio.email);
+      if (atual.tipo === 'reenvio' || atual.tipo === 'insistencia') {
+        registarSaidaDoPedido(atual.pedidoId, atual.tipo, { email: envio.email, conta, thread: resposta.threadId || '' });
+      } else {
+        criarPedidoEnviado(empresa || { id: envio.id, name: envio.nome, sector: 'outros', domain: envio.id }, atual.right, envio.email,
+          { lote: atual.id, contaEmail: conta, gmailThreadId: resposta.threadId || '' }, atual.unica ? 'veto' : 'veto_lote');
+      }
+      envio.estado = 'enviado';
+    } catch (erro) {
+      envio.estado = 'falhou';
+      const semPermissao = erro.estado === 403 && /permiss/i.test(erro.message);
+      envio.motivo = tt('Não foi enviado: {0}.', [semPermissao ? tt('o Google não deu permissão para enviar emails. Tenta outra vez e marca a caixa «Enviar emails em seu nome».') : erro.message]);
+    }
+  }
+  acessoGmail.revogar();
+  const enviados = atual.envios.filter((envio) => envio.estado === 'enviado').length;
+  if (!atual.unica) registarEvento('lote_enviado', { direito: atual.right, pedidos: enviados, falhados: atual.envios.length - enviados, onde: atual.onde });
+  atual.passo = 'fim';
+  if (lote === atual) renderLote();
+  renderTudo(); // a página por trás já mostra os pedidos novos
+}
+
+// Um pedido que saiu pelo Gmail: já está enviado e o prazo começa a contar
+function criarPedidoEnviado(empresa, right, email, extra = {}, app = 'veto_lote') {
+  const agora = new Date().toISOString();
+  const pedido = {
+    id: gerarId(), companyId: empresa.id, companyName: empresa.name, companySector: empresa.sector, domain: empresa.domain,
+    channel: 'email', email, contaEmail: '', right, status: 'sent', createdAt: agora, sentAt: agora, dueDate: estimarPrazo(agora),
+    replyAt: null, closedAt: null, closeReason: null, outcome: null, holdsData: null, followUpAt: null,
+    demo: false, via: 'veto', sentDates: [agora], ...extra, timeline: [{ to: 'sent', at: agora }]
+  };
+  estado.pedidos.push(pedido);
+  guardarEstado(); // guardado logo, para não se perder se a página fechar a meio
+  registarEvento('pedido_enviado', { demo: false, direito: right, area: empresa.sector, canal: 'email', app, contacto: origemDoContacto(empresa) });
+  return pedido;
+}
+
+function tratarCliqueLote(acao, alvo) {
+  if (!lote) return;
+  switch (acao) {
+    case 'lote-fechar': fecharLote(); break;
+    case 'lote-plus': fecharLote(); abrirPlus('limite_pedidos'); break;
+    case 'lote-direito': lote.right = alvo.dataset.right; renderLote(); break;
+    case 'lote-conta': lote.conta = alvo.dataset.account; lote.selecionadas = new Set(); renderLote(); break;
+    case 'lote-todas': {
+      const prontas = empresasParaLote(lote.right, lote.conta).filter((item) => !item.fora).map((item) => item.empresa.id);
+      const restantes = pedidosRestantesHoje();
+      const quantas = Math.min(prontas.length, Number.isFinite(restantes) ? restantes : prontas.length);
+      lote.selecionadas = lote.selecionadas.size === quantas ? new Set() : new Set(prontas.slice(0, quantas));
+      renderLote();
+      break;
+    }
+    case 'lote-indicar': {
+      const empresa = obterEmpresa(alvo.dataset.id);
+      if (!empresa) break;
+      lote.editar = empresa.id;
+      lote.editarValor = contactoEstimado(empresa) ? '' : (empresa.dpo_email || '');
+      renderLote();
+      document.getElementById('lote-email-novo')?.focus();
+      break;
+    }
+    case 'lote-cancelar-email': lote.editar = ''; renderLote(); break;
+    case 'lote-guardar-email': {
+      const email = String(document.getElementById('lote-email-novo')?.value || '').trim();
+      if (!enderecoValido(email)) {
+        mostrarToast(tt('Esse email não parece válido.'));
+        break;
+      }
+      const id = lote.editar;
+      definirContacto(id, email);
+      registarEvento('contacto_indicado', { area: obterEmpresa(id)?.sector || 'outros', onde: 'lote' });
+      lote.editar = '';
+      if (!empresasParaLote(lote.right, lote.conta).find((item) => item.empresa.id === id)?.fora && pedidosRestantesHoje() > lote.selecionadas.size) lote.selecionadas.add(id);
+      renderLote();
+      break;
+    }
+    case 'lote-rever': reverLote(); break;
+    case 'lote-voltar': lote.passo = 'escolher'; lote.erro = ''; renderLote(); break;
+    case 'lote-enviar': aceitarLote(); break;
+    case 'lote-manual': {
+      // A pessoa prefere enviar ela: o pedido abre no email dela
+      const envio = lote.envios[0];
+      const empresa = obterEmpresa(envio?.id);
+      if (!String(envio?.email || '').trim()) break;
+      const { right, conta, tipo, pedidoId } = lote;
+      const email = envio.email.trim();
+      if (empresa && email !== envio.original && enderecoValido(email)) definirContacto(empresa.id, email);
+      if (tipo === 'reenvio' || tipo === 'insistencia') {
+        // Um pedido que já existe: abre-se o email e só se regista o que mudou (o pedido por confirmar continua por confirmar)
+        const pedido = obterPedido(pedidoId);
+        const { assunto, corpo } = textoDoEmail(lote, envio.nome);
+        lote.passo = 'rever';
+        fecharLote();
+        if (pedido && (tipo === 'insistencia' || pedido.status === 'sent')) registarSaidaDoPedido(pedido.id, tipo, { email, via: 'manual' });
+        else if (pedido) { pedido.email = email; guardarEstado(); }
+        abrirEmail(email, assunto, corpo, () => {}, conta);
+        renderTudo();
+        break;
+      }
+      if (!empresa) break;
+      lote.passo = 'rever';
+      fecharLote();
+      prepararPedidoManual(empresa, right, conta, email, true);
+      break;
+    }
+    case 'lote-repetir': {
+      const falhados = lote.envios.filter((envio) => envio.estado === 'falhou');
+      lote.selecionadas = new Set(falhados.map((envio) => envio.id));
+      lote.envios = falhados.map((envio) => ({ ...envio, estado: 'espera', motivo: '' }));
+      lote.passo = 'rever';
+      lote.erro = '';
+      renderLote();
+      break;
+    }
+    case 'lote-gmail': abrirSeparador(urlPesquisaGmail(lote.conta, `in:sent subject:"${RIGHTS[lote.right].subject}"`)); break; // a insistência também leva este assunto
+    case 'lote-pedidos': fecharLote(); location.hash = '#pedidos'; renderTudo(); break;
+    default: break;
+  }
+}
+
+/* --- Autorização do Google e envio pela API do Gmail ----------------------- */
+function googlePronto() {
+  return Boolean(window.google?.accounts?.oauth2);
+}
+
+// Tem de correr no próprio clique: senão, o browser bloqueia a janela do Google.
+// "conta" é o email de onde o pedido tem de sair (o Google abre nela).
+function autorizarGmail(scopes, conta, aoAutorizar, aoFalhar) {
+  const clientId = document.getElementById('google-client-id').value.trim() || GOOGLE_CLIENT_ID;
+  if (!clientId || location.protocol === 'file:') {
+    aoFalhar(tt('A autorização do Google não está disponível. Recarrega a página e tenta outra vez.'));
+    return;
+  }
+  if (!googlePronto()) {
+    aoFalhar(tt('O login do Google ainda está a carregar. Tenta outra vez daqui a uns segundos.'));
+    return;
+  }
+  const cliente = google.accounts.oauth2.initTokenClient({
+    client_id: clientId,
+    scope: scopes.join(' '),
+    include_granted_scopes: false,
+    ...(conta ? { login_hint: conta } : {}),
+    error_callback: (erro) => aoFalhar(erro?.type === 'popup_failed_to_open'
+      ? tt('O browser bloqueou a janela do Google. Permite pop-ups para este site e tenta outra vez.')
+      : tt('A janela do Google fechou antes de terminares.')),
+    callback: (resposta) => {
+      if (resposta.error) {
+        aoFalhar(resposta.error === 'access_denied' ? tt('Não deste autorização no Google.') : tt('O Google recusou a autorização ({0}).', [resposta.error]));
+        return;
+      }
+      // O acesso vive só em memória e é cancelado logo que o envio acaba (ou ao sair da página)
+      acessoGmail.definir(resposta.access_token);
+      if (google.accounts.oauth2.hasGrantedAllScopes?.(resposta, ...scopes) === false) {
+        acessoGmail.revogar();
+        aoFalhar(tt('No ecrã do Google, a permissão ficou por marcar. Tenta outra vez e marca a caixa.'));
+        return;
+      }
+      aoAutorizar(resposta.access_token);
+    }
+  });
+  cliente.requestAccessToken();
+}
+
+// O pedido sai da conta onde a empresa foi encontrada: é a esse endereço que ela associa os dados.
+async function confirmarConta(token, esperada = '') {
+  const resposta = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+  const conta = resposta?.ok ? ((await resposta.json().catch(() => ({}))).email || '') : '';
+  if (!conta) throw new Error(tt('Não conseguimos confirmar a tua conta Google. Tenta outra vez.'));
+  if (esperada && conta.toLowerCase() !== esperada.toLowerCase()) {
+    throw new Error(tt('Escolheste {0} no Google, mas este pedido tem de sair de {1}. Tenta outra vez com {1}.', [conta, esperada]));
+  }
+  return conta;
+}
+
+function abrirSeparador(url) {
+  const janela = window.open(url, '_blank');
+  if (janela) janela.opener = null;
+  else window.location.href = url;
+}
+
+function urlPesquisaGmail(conta, pesquisa) {
+  return `https://mail.google.com/mail/${conta ? `?authuser=${encodeURIComponent(conta)}` : 'u/0/'}#search/${encodeURIComponent(pesquisa)}`;
+}
+
+// Email em texto simples, no formato que o Gmail espera (RFC 2822, em base64url).
+// O assunto e o texto vão em UTF-8 (base64), para os acentos chegarem certos.
+function base64Utf8(texto) {
+  const bytes = new TextEncoder().encode(texto);
+  let binario = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) binario += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binario);
+}
+
+function cabecalhoUtf8(texto) {
+  // Palavras codificadas com até 75 caracteres cada (RFC 2047)
+  const partes = [];
+  let atual = '';
+  for (const letra of texto) {
+    if (new TextEncoder().encode(atual + letra).length > 45) {
+      partes.push(atual);
+      atual = '';
+    }
+    atual += letra;
+  }
+  if (atual) partes.push(atual);
+  return partes.map((parte) => `=?UTF-8?B?${base64Utf8(parte)}?=`).join('\r\n ');
+}
+
+function mensagemRaw(para, assunto, corpo) {
+  if (!EMAIL_SEGURO.test(para)) throw new Error(tt('o endereço da empresa não é válido'));
+  const mensagem = [
+    `To: ${para}`,
+    `Subject: ${cabecalhoUtf8(assunto)}`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Utf8(corpo.replace(/\r?\n/g, '\r\n')).replace(/.{76}/g, '$&\r\n')
+  ].join('\r\n');
+  return base64Utf8(mensagem).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /* ==========================================================================
@@ -1668,18 +2462,6 @@ function escolherContaDoPedido(empresa, candidatas, depois) {
       { label: tt('Cancelar'), estilo: 'ghost', acao: () => {} }
     ]
   });
-}
-
-function reabrirRascunho(pedidoId) {
-  const pedido = obterPedido(pedidoId);
-  if (!pedido) return;
-  const pendente = estado.pedidos.find((item) => item.status === 'awaiting_confirmation');
-  if (pendente) {
-    perguntarSeEnviou(pendente);
-    return;
-  }
-  mudarEstado(pedido, 'awaiting_confirmation');
-  abrirEmail(pedido.email, RIGHTS[pedido.right].subject, RIGHTS[pedido.right].body(pedido.companyName), () => marcarNaoEnviado(pedido.id), contaDoPedido(pedido));
 }
 
 /* ==========================================================================
@@ -1752,7 +2534,7 @@ function escolherAppEmail(depois, aoCancelar) {
 }
 
 function verificarPendente() {
-  if (folhaAberta) return;
+  if (folhaAberta || lote || !autenticado()) return; // sem sessão, os pedidos não aparecem
   const pendente = estado.pedidos.find((pedido) => pedido.status === 'awaiting_confirmation');
   if (pendente) perguntarSeEnviou(pendente);
 }
@@ -1795,24 +2577,32 @@ function confirmarEnvio(pedidoId) {
   pedido.dueDate = estimarPrazo(pedido.sentAt);
   mudarEstado(pedido, 'sent');
   registarEvento('pedido_enviado', { demo: pedido.demo, direito: pedido.right, area: pedido.companySector, app: estado.appEmail || '' });
-  // Depois de enviar, o próximo sítio natural é a página de pedidos.
+  // Depois de enviar, o próximo sítio natural é a página de pedidos; o mapa fica nos Resultados.
   abrirFolha({
     titulo: tt('Pedido enviado'),
-    texto: tt('A {0} tem até {1} para responder. Acompanha-o no mapa de exposição.', [pedido.companyName, formatarData(pedido.dueDate)]),
+    texto: tt('A {0} tem até {1} para responder. Acompanha-o na página Pedidos.', [pedido.companyName, formatarData(pedido.dueDate)]),
     opcoes: vistaAtual() === 'pedidos'
-      ? [{ label: tt('OK'), estilo: 'primary', acao: () => {} }]
+      ? [
+        { label: tt('OK'), estilo: 'primary', acao: () => {} },
+        { label: tt('Ver no mapa'), estilo: 'secondary', acao: () => abrirMapa({ empresaId: pedido.companyId }) }
+      ]
       : [
-        { label: tt('Ver no mapa'), estilo: 'primary', acao: () => { selecaoMapa = { tipo: 'empresa', chave: pedido.companyId }; location.hash = '#pedidos'; } },
-        { label: tt('Continuar nos resultados'), estilo: 'secondary', acao: () => {} }
+        { label: tt('Ver os pedidos'), estilo: 'primary', acao: () => { location.hash = '#pedidos'; } },
+        { label: tt('Ver no mapa'), estilo: 'secondary', acao: () => abrirMapa({ empresaId: pedido.companyId }) },
+        { label: tt('Continuar aqui'), estilo: 'ghost', acao: () => {} }
       ]
   });
 }
 
+// "Ainda não": o pedido não saiu, por isso deixa de existir. Não ficam rascunhos para apagar;
+// para o pedir outra vez, basta voltar a escolher a empresa no mapa.
 function marcarNaoEnviado(pedidoId) {
   const pedido = obterPedido(pedidoId);
-  if (!pedido) return;
-  mudarEstado(pedido, 'draft');
-  mostrarToast(tt('Guardado como rascunho na página de pedidos.'));
+  if (!pedido || pedido.status !== 'awaiting_confirmation') return;
+  estado.pedidos = estado.pedidos.filter((item) => item.id !== pedidoId);
+  guardarEstado();
+  renderTudo();
+  mostrarToast(tt('Pedido não enviado. Podes voltar a pedi-lo quando quiseres.'));
 }
 
 function registarResposta(pedidoId) {
@@ -1848,22 +2638,10 @@ function aplicarResultado(pedidoId, chave) {
   }
 }
 
+// A empresa não respondeu no prazo: o email de insistência escreve-se no compositor, como os outros pedidos
 function enviarInsistencia(pedidoId) {
   const pedido = obterPedido(pedidoId);
-  if (!pedido) return;
-  const direito = RIGHTS[pedido.right];
-  const corpo = tt('Exmos. Senhores da {0},\n\nNo dia {1}, enviei-vos, a partir deste endereço de email, um pedido ao abrigo do {2} do RGPD. O prazo de um mês previsto no artigo 12.º, n.º 3, do RGPD terminou sem resposta.\n\nSolicito resposta com a maior brevidade. Na falta dela, reservo-me o direito de apresentar queixa à Comissão Nacional de Proteção de Dados (CNPD).\n\nCom os melhores cumprimentos.', [pedido.companyName, formatarData(pedido.sentAt), direito.article]);
-  pedido.followUpAt = new Date().toISOString();
-  pedido.timeline.push({ to: 'follow_up', at: pedido.followUpAt });
-  guardarEstado();
-  abrirEmail(pedido.email, `${tt('Insistência:')} ${direito.subject}`, corpo, () => {}, contaDoPedido(pedido));
-  renderTudo();
-}
-
-function apagarRascunho(pedidoId) {
-  estado.pedidos = estado.pedidos.filter((pedido) => !(pedido.id === pedidoId && pedido.status === 'draft'));
-  guardarEstado();
-  renderTudo();
+  if (pedido) abrirPedidoExistente(pedido, 'insistencia');
 }
 
 function mudarEstado(pedido, novo) {
@@ -1909,11 +2687,10 @@ function baldeDoPedido(pedido) {
   return null;
 }
 
-// Só entram as empresas a quem foi enviado pelo menos um pedido (os rascunhos não contam).
+// Empresas a quem se pediu alguma coisa (enviado ou à espera de confirmação), com o estado do pedido mais recente
 function empresasComPedidos() {
   const mapa = new Map();
   pedidosDaContaSelecionada()
-    .filter((pedido) => pedido.status !== 'draft')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .forEach((pedido) => {
       if (!mapa.has(pedido.companyId)) {
@@ -1924,8 +2701,7 @@ function empresasComPedidos() {
 }
 
 function precisaDeAtencao(pedido) {
-  return pedido.status === 'draft'
-    || pedido.status === 'awaiting_confirmation'
+  return pedido.status === 'awaiting_confirmation'
     || (pedido.status === 'sent' && diasAte(pedido.dueDate) < 0)
     || (pedido.status === 'reply_received' && pedido.holdsData === null);
 }
@@ -1938,12 +2714,20 @@ function vistaAtual() {
   return ['inicio', 'resultados', 'pedidos', 'noticias', 'definicoes'].includes(vista) ? vista : 'inicio';
 }
 
+// Versão carregada: ajuda a confirmar que os ficheiros novos estão mesmo a ser usados
+function textoDaVersao() {
+  const conjunto = document.querySelector('meta[name="veto-versao"]')?.content || '?';
+  const versoes = window.VETO_VERSOES || {};
+  return `${conjunto} (app ${VERSAO_APP} · plus ${versoes.plus || '?'} · textos ${versoes.i18n || '?'})`;
+}
+
+function renderVersao() {
+  const el = document.getElementById('versao-app');
+  if (el) el.textContent = textoDaVersao();
+}
+
 function renderTudo() {
-  let vista = vistaAtual();
-  if (vista !== 'inicio' && !autenticado()) {
-    if (location.hash !== '#inicio') history.replaceState(null, '', `${location.pathname}${location.search}#inicio`);
-    vista = 'inicio';
-  }
+  const vista = vistaAtual();
   document.querySelectorAll('[data-view]').forEach((secao) => secao.classList.toggle('hidden', secao.dataset.view !== vista));
   document.querySelectorAll('[data-nav]').forEach((link) => {
     const ativo = link.dataset.nav === vista;
@@ -1952,11 +2736,12 @@ function renderTudo() {
   });
   if (renderTudo.ultimaVista !== vista) {
     window.scrollTo(0, 0);
-    if (vista === 'pedidos') animarMapa = true;
+    if (vista === 'resultados') animarMapa = true;
   }
   renderTudo.ultimaVista = vista;
 
   renderSessaoSupabase();
+  renderVersao();
   renderResumo();
   renderContasCard();
   renderPlus(visiveis().reduce((soma, empresa) => soma + tempoPerdidoS(empresa), 0));
@@ -1967,6 +2752,23 @@ function renderTudo() {
   renderNoticias();
   atualizarEstadoTema();
   if (vista === 'inicio') registarPlusVisto();
+  // Quem veio «ver o mapa» ou «ver o pedido» de outro sítio é levado ao que pediu
+  if (vista === 'resultados' && modoResultados === 'mapa' && rolarParaMapa) {
+    rolarParaMapa = false;
+    requestAnimationFrame(() => {
+      const alvo = document.getElementById(selecaoMapa && !ecraGrande() ? 'map-detail' : 'results-map');
+      alvo?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
+  if (vista === 'pedidos' && pedidoParaMostrar) {
+    const id = pedidoParaMostrar;
+    pedidoParaMostrar = null;
+    requestAnimationFrame(() => mostrarPedido(id));
+  }
+}
+
+function ecraGrande() {
+  return window.matchMedia('(min-width: 1024px)').matches;
 }
 
 
@@ -2048,12 +2850,14 @@ function visiveis() {
 
 function renderResumo() {
   renderTeste();
+  // Sem sessão iniciada, o estado não tem dados da conta (ficam na reserva da conta, neste dispositivo):
+  // por isso nada da análise aparece aqui até a pessoa voltar a entrar.
   const lista = visiveis();
   const sensiveis = lista.filter((empresa) => SECTORS[empresa.sector]?.sensitive).length;
   const pedidosVisiveis = pedidosDaContaSelecionada();
-  const enviados = pedidosVisiveis.filter((pedido) => pedido.status !== 'draft').length;
+  const enviados = pedidosVisiveis.length;
   const atencao = pedidosVisiveis.filter(precisaDeAtencao).length;
-  
+
   document.getElementById('service-count').textContent = lista.length;
   document.getElementById('service-noun').textContent = plural(lista.length, tt('empresa'), tt('empresas'));
   document.getElementById('service-verb').textContent = (lista.length === 1 ? tt('tem provavelmente os teus dados') : tt('têm provavelmente os teus dados'));
@@ -2061,7 +2865,9 @@ function renderResumo() {
   document.getElementById('analysis-date').textContent = estado.analisadoEm ? tt('analisado {0}', [descreverDia(estado.analisadoEm)]) : tt('ainda não analisado');
 
   const analisado = Boolean(estado.analisadoEm);
-  document.getElementById('intro-panel').classList.toggle('hidden', analisado && !renderResumo.novaAnalise);
+  // No arranque, enquanto não se sabe se há sessão, não se mostra nem a introdução nem os resultados
+  const aEsperarPelaSessao = Boolean(supabaseClient) && !sessaoConhecida;
+  document.getElementById('intro-panel').classList.toggle('hidden', aEsperarPelaSessao || (analisado && !renderResumo.novaAnalise));
   document.getElementById('home-summary').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
   document.getElementById('next-steps').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
   document.getElementById('feedback-panel').classList.toggle('hidden', !analisado);
@@ -2083,7 +2889,10 @@ function renderResumo() {
 function renderPainel() {
   const lista = visiveis();
   const temEmpresas = estado.empresas.length > 0;
-  document.getElementById('results-empty').classList.toggle('hidden', temEmpresas);
+  // Sem dados, a página explica o que falta: analisar (com sessão) ou entrar (sem sessão). Enquanto não se sabe, não diz nada.
+  document.getElementById('results-empty').classList.toggle('hidden', temEmpresas || !sessaoConhecida);
+  document.getElementById('results-empty-conta').classList.toggle('hidden', !autenticado());
+  document.getElementById('results-empty-sem-sessao').classList.toggle('hidden', autenticado());
   document.getElementById('results-content').classList.toggle('hidden', !temEmpresas);
   if (!temEmpresas) return;
 
@@ -2157,6 +2966,52 @@ function renderPainel() {
     <p>${tt('Olhamos só para quem te enviou emails, o assunto e a data. Cada empresa fica numa área (estimada pelo nome, quando não está no nosso catálogo) e numa de quatro categorias:')}</p>
     ${KIND_ORDER.map((chave) => `<p><span class="mr-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${KINDS[chave].style}">${KINDS[chave].label}</span>${esc(KINDS[chave].help)}</p>`).join('')}
     <p>${tt('Se uma empresa não for tua, abre "Porquê esta empresa?" e escolhe "Não tenho dados aqui".')}</p>`;
+
+  // O envio a várias empresas só faz sentido com duas ou mais
+  document.getElementById('res-lote').classList.toggle('hidden', modoResultados !== 'lista' || lista.length < 2);
+  document.getElementById('res-lote').innerHTML = lista.length >= 2
+    ? `<button data-action="lote" data-onde="resultados" type="button" class="text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${tt('Pedir o mesmo a várias empresas de uma vez')}</button>` : '';
+  if (modoResultados === 'mapa' && vistaAtual() === 'resultados') renderMapa();
+}
+
+// Abre o mapa de exposição. Fica sempre nos Resultados: nunca muda para a página Pedidos.
+// "empresaId" ou "setor" deixam já escolhida uma empresa ou uma área.
+function abrirMapa({ empresaId = '', setor = '' } = {}) {
+  if (empresaId) selecaoMapa = { tipo: 'empresa', chave: empresaId };
+  else if (setor) selecaoMapa = { tipo: 'setor', chave: setor };
+  if (modoResultados !== 'mapa') animarMapa = true;
+  modoResultados = 'mapa';
+  rolarParaMapa = true;
+  if (vistaAtual() !== 'resultados') location.hash = '#resultados'; // o hashchange desenha tudo
+  else renderTudo();
+}
+
+// Abre a página Pedidos, já no cartão desse pedido
+function irParaPedido(pedidoId) {
+  pedidoParaMostrar = pedidoId;
+  if (vistaAtual() !== 'pedidos') location.hash = '#pedidos';
+  else renderTudo();
+}
+
+// O mapa só se desenha quando está à vista (precisa da largura real do ecrã)
+function renderMapa() {
+  const nos = nosDoMapa();
+  if (!nos.length) return;
+  const rede = construirRede(nos);
+  // A escolha pode deixar de existir (empresa descartada, análise nova...)
+  if (selecaoMapa) {
+    const existe = {
+      empresa: () => nos.some((no) => no.id === selecaoMapa.chave),
+      setor: () => nos.some((no) => no.sector === selecaoMapa.chave),
+      terceiro: () => rede.terceiros.some((t) => t.id === selecaoMapa.chave)
+    }[selecaoMapa.tipo];
+    if (!existe || !existe()) selecaoMapa = null;
+  }
+  document.getElementById('dot-map').innerHTML = desenharRede(rede);
+  aplicarZoom();
+  animarMapa = false;
+  document.getElementById('map-legend').innerHTML = legendaDaRede(rede);
+  document.getElementById('map-detail').innerHTML = detalheDoMapa(nos, rede);
 }
 
 function emailsUltimos30Dias(empresa) {
@@ -2236,12 +3091,13 @@ function criarCard(empresa) {
   const gravidade = gravidadeDe(empresa).chave;
   
   const ultimo = pedidosDaContaSelecionada()
-  .filter((pedido) => pedido.companyId === empresa.id && pedido.status !== 'draft')
-  .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    .filter((pedido) => pedido.companyId === empresa.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
 
+  // O estado do último pedido: toca para ver esse pedido na página Pedidos
   const estadoPedido = ultimo ? `
-    <a href="#pedidos" data-action="ver-no-mapa" data-id="${esc(empresa.id)}" class="mt-3 flex items-center gap-2 rounded-xl border border-slate-800 px-3 py-2 text-[11px] text-slate-300">
-      <span class="inline-block h-2 w-2 rounded-full ${BUCKETS[baldeDoPedido(ultimo)]?.dot || 'bg-slate-500'}"></span>${esc(RIGHTS[ultimo.right].short)}: ${esc(descreverPedido(ultimo))}
+    <a href="#pedidos" data-action="ver-pedido" data-id="${esc(ultimo.id)}" class="mt-3 flex items-center gap-2 rounded-xl border border-slate-800 px-3 py-2 text-[11px] text-slate-300">
+      <span class="inline-block h-2 w-2 rounded-full ${BUCKETS[baldeDoPedido(ultimo)]?.dot || 'bg-slate-500'}"></span><span class="min-w-0 flex-1 truncate">${esc(RIGHTS[ultimo.right].short)}: ${esc(descreverPedido(ultimo))}</span><span class="shrink-0 text-slate-500">${tt('Ver pedido')} →</span>
     </a>` : '';
 
   const cancelada = empresa.unsubscribedAt ? `
@@ -2308,9 +3164,7 @@ function porqueEstaEmpresa(empresa) {
 }
 
 function irParaMapa(empresaId) {
-  selecaoMapa = { tipo: 'empresa', chave: empresaId };
-  if (vistaAtual() === 'pedidos') renderPedidos();
-  else location.hash = '#pedidos';
+  abrirMapa({ empresaId });
 }
 
 // Cancelar a subscrição não apaga os dados: a app diz isso antes e depois.
@@ -2374,39 +3228,22 @@ function mostrarMaisOpcoes(empresaId) {
   });
 }
 
+// A página Pedidos: só os pedidos (o mapa está nos Resultados)
 function renderPedidos() {
-  const nos = nosDoMapa();
   const listaPedidos = pedidosDaContaSelecionada();
   const temPedidos = listaPedidos.length > 0;
-  const temMapa = nos.length > 0;
-  document.getElementById('results-map').classList.remove('hidden');
+  const variasEmpresas = visiveis().length >= 2;
   renderLimitePedidos();
-  document.getElementById('map-empty').classList.toggle('hidden', temMapa || temPedidos);
-  document.getElementById('map-content').classList.toggle('hidden', !temMapa && !temPedidos);
-  if (!temMapa && !temPedidos) return;
-
-  document.getElementById('map-card').classList.toggle('hidden', !temMapa);
-  if (temMapa) {
-    const rede = construirRede(nos);
-    // A seleção pode deixar de existir (empresa descartada, análise nova...)
-    if (selecaoMapa) {
-      const existe = {
-        empresa: () => nos.some((no) => no.id === selecaoMapa.chave),
-        setor: () => nos.some((no) => no.sector === selecaoMapa.chave),
-        terceiro: () => rede.terceiros.some((t) => t.id === selecaoMapa.chave),
-        incidente: () => rede.incidentes.some((inc) => inc.id === selecaoMapa.chave)
-      }[selecaoMapa.tipo];
-      if (!existe || !existe()) selecaoMapa = null;
-    }
-    document.getElementById('dot-map').innerHTML = desenharRede(rede);
-    aplicarZoom();
-    animarMapa = false;
-    document.getElementById('map-legend').innerHTML = legendaDaRede(rede);
-    document.getElementById('map-detail').innerHTML = detalheDoMapa(nos, rede);
-  }
-
-  document.getElementById('no-requests').classList.toggle('hidden', temPedidos);
+  // O envio a várias empresas só faz sentido com duas ou mais
+  document.getElementById('lote-entrada').classList.toggle('hidden', !variasEmpresas);
+  document.getElementById('lote-entrada').classList.toggle('inline-flex', variasEmpresas);
+  document.getElementById('no-requests-lote').classList.toggle('hidden', !variasEmpresas);
+  document.getElementById('no-requests').classList.toggle('hidden', temPedidos || !sessaoConhecida);
+  document.getElementById('no-requests-conta').classList.toggle('hidden', !autenticado());
+  document.getElementById('no-requests-sem-sessao').classList.toggle('hidden', autenticado());
   document.getElementById('requests-section').classList.toggle('hidden', !temPedidos);
+  document.getElementById('pedidos-acompanhamento').classList.toggle('hidden', !temPedidos);
+  renderAcompanhamento();
   if (!temPedidos) return;
 
   const pedidos = [...listaPedidos];
@@ -2419,6 +3256,115 @@ function renderPedidos() {
 
   preencherGrupo('group-waiting', espera, tt('Nenhum pedido à espera de resposta.'));
   preencherGrupo('group-done', concluidos, tt('Ainda nenhum pedido concluído.'));
+}
+
+/* ==========================================================================
+   Monitorização contínua dos pedidos (grátis, sempre ligada: não há nada para ativar)
+   Enquanto a app está aberta, o Veto volta a olhar para os prazos de tempos a tempos e sempre que
+   regressas à app. Quando um pedido está a 3 dias do prazo, ou passa os 30 dias sem resposta,
+   avisa uma vez (na app e, se deixares, no dispositivo). Tudo corre neste dispositivo.
+   ========================================================================== */
+const ACOMPANHAR_CADA_MS = 15 * 60 * 1000;
+const AVISO_DIAS_ANTES = 3;
+
+// Os pedidos que ainda precisam de ti ou de uma resposta da empresa
+function pedidosEmCurso() {
+  return pedidosDaContaSelecionada().filter((pedido) => ['sent', 'awaiting_confirmation'].includes(pedido.status)
+    || (pedido.status === 'reply_received' && pedido.holdsData === null));
+}
+
+function verificarPrazos() {
+  // Com uma janela aberta (compositor, pergunta...) o aviso ficaria por cima dela: fica para a próxima verificação.
+  // Sem sessão iniciada, não se avisa de pedidos que não se veem.
+  if (lote || folhaAberta || !autenticado()) return;
+  const agora = new Date().toISOString();
+  const avisos = [];
+  estado.pedidos.forEach((pedido) => {
+    if (pedido.status !== 'sent' || !pedido.dueDate) return;
+    const dias = diasAte(pedido.dueDate);
+    const direito = RIGHTS[pedido.right].short.toLowerCase();
+    if (dias < 0 && !pedido.avisoAtraso) {
+      pedido.avisoAtraso = agora;
+      avisos.push(tt('A {0} não respondeu ao pedido de {1} dentro do prazo. Já podes enviar uma insistência.', [pedido.companyName, direito]));
+    } else if (dias >= 0 && dias <= AVISO_DIAS_ANTES && !pedido.avisoPrazo) {
+      pedido.avisoPrazo = agora;
+      avisos.push(dias === 0
+        ? tt('O prazo da {0} ({1}) termina hoje.', [pedido.companyName, direito])
+        : tt('O prazo da {0} ({1}) termina em {2} {3}.', [pedido.companyName, direito, dias, plural(dias, tt('dia'), tt('dias'))]));
+    }
+  });
+  estado.acompanhadoEm = agora;
+  guardarEstado();
+  if (avisos.length) {
+    renderTudo();
+    const texto = avisos.length === 1 ? avisos[0] : tt('{0} pedidos com o prazo a terminar ou ultrapassado.', [avisos.length]);
+    if (document.visibilityState === 'visible') mostrarToast(texto, 6500, true);
+    else if ('Notification' in window && Notification.permission === 'granted') {
+      try { new Notification('Veto', { body: texto }); } catch (erro) { /* este browser só deixa avisar a partir do service worker */ }
+    }
+  } else {
+    renderAcompanhamento();
+  }
+}
+
+// Sempre ligada: ao abrir a app, ao voltar a ela e de 15 em 15 minutos enquanto está aberta
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') verificarPrazos();
+});
+setInterval(verificarPrazos, ACOMPANHAR_CADA_MS);
+setTimeout(verificarPrazos, 1500);
+
+// Se havia uma janela aberta, a verificação ficou à espera: retoma-se logo que ela fecha
+function retomarVerificacao() {
+  setTimeout(verificarPrazos, 800);
+}
+
+async function ativarAvisosNoDispositivo() {
+  if (!('Notification' in window)) return;
+  try {
+    const permissao = await Notification.requestPermission();
+    if (permissao === 'granted') mostrarToast(tt('Avisos ligados. Mesmo com a app noutro separador, o Veto avisa-te.'));
+    else if (permissao === 'denied') mostrarToast(tt('O browser bloqueou os avisos. Podes mudar isto nas definições do site.'));
+  } catch (erro) { /* sem avisos neste browser */ }
+  renderAcompanhamento();
+}
+
+function renderAcompanhamento() {
+  const caixa = document.getElementById('pedidos-acompanhamento');
+  if (!caixa) return;
+  const emCurso = pedidosEmCurso();
+  const enviados = emCurso.filter((pedido) => pedido.status === 'sent');
+  const atrasados = enviados.filter((pedido) => diasAte(pedido.dueDate) < 0);
+  const porConfirmar = emCurso.filter((pedido) => pedido.status === 'awaiting_confirmation');
+  const proximo = enviados.filter((pedido) => diasAte(pedido.dueDate) >= 0).sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
+  const dias = proximo ? diasAte(proximo.dueDate) : null;
+  const linha = (cor, texto) => `<li class="flex items-start gap-2.5"><span class="mt-1.5 h-2 w-2 shrink-0 rounded-full ${cor}"></span><span>${texto}</span></li>`;
+  const itens = [
+    emCurso.length
+      ? linha('bg-amber-200', tt('{0} {1} a acompanhar', [emCurso.length, plural(emCurso.length, tt('pedido'), tt('pedidos'))]))
+      : linha('bg-slate-600', tt('Não tens pedidos à espera de resposta.')),
+    proximo ? linha('bg-slate-500', tt('Próximo prazo: {0}, {1} ({2})', [`<span class="font-semibold text-slate-100">${esc(proximo.companyName)}</span>`, formatarData(proximo.dueDate), dias === 0 ? tt('termina hoje') : tt('faltam {0} {1}', [dias, plural(dias, tt('dia'), tt('dias'))])])) : '',
+    atrasados.length ? linha('bg-orange-400', `<span class="font-semibold text-orange-300">${tt('{0} {1} sem resposta no prazo', [atrasados.length, plural(atrasados.length, tt('pedido'), tt('pedidos'))])}</span>`) : '',
+    porConfirmar.length ? linha('bg-rose-400', tt('{0} {1} por confirmares', [porConfirmar.length, plural(porConfirmar.length, tt('envio'), tt('envios'))])) : ''
+  ].filter(Boolean).join('');
+  const avisos = 'Notification' in window ? Notification.permission : 'indisponivel';
+  const avisosHtml = {
+    default: `<button data-action="ativar-avisos" type="button" class="rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-200 hover:border-slate-500">${tt('Receber avisos no dispositivo')}</button>`,
+    granted: `<p class="text-xs text-slate-400">${tt('Avisos no dispositivo: ligados.')}</p>`,
+    denied: `<p class="text-xs text-slate-400">${tt('Avisos no dispositivo: bloqueados nas definições do browser.')}</p>`,
+    indisponivel: ''
+  }[avisos];
+  caixa.innerHTML = `
+    <div class="flex items-center justify-between gap-3">
+      <h2 class="font-display text-base font-semibold">${tt('Monitorização contínua')}</h2>
+      <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-lime/10 px-2.5 py-1 text-[11px] font-bold text-lime"><span class="h-1.5 w-1.5 rounded-full bg-lime"></span>${tt('Ligada')}</span>
+    </div>
+    <p class="mt-2 text-xs leading-5 text-mist">${tt('O Veto vigia os prazos dos teus pedidos enquanto a app está aberta e avisa-te quando uma empresa passa os 30 dias sem responder. É grátis e não tens de ligar nada.')}</p>
+    <ul class="mt-3 flex flex-col gap-1.5 text-xs leading-5 text-slate-300">${itens}</ul>
+    <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
+      ${avisosHtml}
+      <p class="text-[11px] text-slate-500">${estado.acompanhadoEm ? tt('Última verificação: {0}', [new Date(estado.acompanhadoEm).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })]) : ''}</p>
+    </div>`;
 }
 
 function preencherGrupo(id, pedidos, vazio) {
@@ -2637,30 +3583,38 @@ function desenharRede(rede) {
 
   // 5. Desenho. As posições no ecrã são postas por aplicarZoom(), logo a seguir.
   const linha = (de, para, cor, largura, opacidade, tracejado) => `<line data-de="${esc(de)}" data-para="${esc(para)}" stroke="${cor}" stroke-width="${r1(largura * u)}" stroke-opacity="${opacidade}" stroke-linecap="round"${tracejado ? ` stroke-dasharray="${r1(2.5 * u)} ${r1(3 * u)}"` : ''}/>`;
-  const fundos = grupos.map((g) => `<circle data-grupo="${g.chave}" data-raio="${r1(g.raio)}" fill="#2c2330" fill-opacity="${aceso(`s:${g.chave}`) || (acesos && g.nos.some((no) => acesos.has(no.id))) ? 0.45 : 0.2}" pointer-events="none"/>`).join('');
-  const raiosAreas = rede.empresas.map((no) => linha(`s:${no.sector}`, no.id, REDE.EMPRESA, 0.5, aceso(no.id) ? (acesos ? 0.45 : 0.18) : 0.04)).join('');
+  // As áreas são manchas suaves: tocar numa escolhe a área. Sem linhas ao centro: o nome da área chega.
+  const fundos = grupos.map((g) => {
+    const escolhida = sel.tipo === 'setor' && sel.chave === g.chave;
+    const clara = aceso(`s:${g.chave}`) || (acesos && g.nos.some((no) => acesos.has(no.id)));
+    return `<circle data-grupo="${g.chave}" data-raio="${r1(g.raio)}" data-action="mapa-setor" data-sector="${g.chave}" fill="#2c2330" fill-opacity="${clara ? 0.45 : 0.2}"${escolhida ? ' class="mapa-sel-area cursor-pointer"' : ' class="cursor-pointer"'}><title>${esc(SECTORS[g.chave].label)}</title></circle>`;
+  }).join('');
   const linhasRel = relacoes.map((l) => linha(l.de, l.para, REDE.TERCEIRO, 1, 0.9, true)).join('');
 
   let ordem2 = 0;
-  const ponto = ({ id, r, cor, brilho, acao, titulo, anel, pulsar }) => {
+  // Gravidade = cor, tamanho e forma (a crítica é um losango). Estado do pedido = anel à volta.
+  // A empresa escolhida leva um anel fino, azul, afastado do ponto.
+  const folga = Math.max(1.6, 2.4 * u);
+  const ponto = ({ id, r, cor, brilho, acao, titulo, anel, losango }) => {
     const ligado = aceso(id);
     const entrada = animarMapa ? ` class="dot-in" style="animation-delay:${Math.min(ordem2++ * 6, 700)}ms"` : '';
+    const R = losango ? r * 1.15 : r;
+    const corpo = losango
+      ? `<path d="M0 ${r1(-R)} L${r1(R)} 0 L0 ${r1(R)} L${r1(-R)} 0Z" fill="${cor}" stroke="${cor}" stroke-width="${r1(Math.max(0.6, u))}" stroke-linejoin="round" pointer-events="none"/>`
+      : `<circle r="${r}" fill="${cor}" pointer-events="none"/>`;
     return `<g data-no="${esc(id)}" opacity="${ligado ? 1 : 0.22}"><g${entrada}>
       ${brilho ? `<circle r="${r1(r * 2.6)}" fill="url(#${brilho})" pointer-events="none"/>` : ''}
-      ${pulsar ? `<circle r="${r}" fill="none" stroke="${cor}" stroke-width="1.2" class="ponto-radar" pointer-events="none"/>` : ''}
-      ${anel ? `<circle r="${r1(r + 2.2)}" fill="none" stroke="${REDE.PORMENOR}" stroke-width="1.4" pointer-events="none"/>` : ''}
-      <circle r="${r}" fill="${cor}" stroke="${sel.chave === id ? '#ffffff' : 'none'}" stroke-width="1.6" pointer-events="none"/>
-      <circle ${acao} r="${r1(Math.max(r + 3, 7 * u))}" fill="transparent" class="cursor-pointer"><title>${esc(titulo)}</title></circle>
+      ${anel ? `<circle r="${r1(R + folga)}" class="${anel.classe}"${anel.tracejado ? ' stroke-dasharray="3 2.5"' : ''} pointer-events="none"/>` : ''}
+      ${corpo}
+      ${sel.chave === id ? `<circle r="${r1(R + folga + Math.max(1.5, 2 * u))}" class="mapa-sel" pointer-events="none"/>` : ''}
+      <circle ${acao} r="${r1(Math.max(R + 3, 7 * u))}" fill="transparent" class="cursor-pointer"><title>${esc(titulo)}</title></circle>
     </g></g>`;
   };
-  const nucleos = grupos.map((g) => `<g data-no="s:${g.chave}" opacity="${aceso(`s:${g.chave}`) ? 1 : 0.35}">
-      <circle r="2.6" fill="${REDE.NUCLEO}" pointer-events="none"/>
-      <circle data-action="mapa-setor" data-sector="${g.chave}" r="${r1(Math.max(6, 8 * u))}" fill="transparent" class="cursor-pointer"><title>${esc(SECTORS[g.chave].label)}</title></circle>
-    </g>`).join('');
   const pontosEmpresas = grupos.flatMap((g) => g.nos).map((no) => ponto({
     id: no.id, r: RAIO_EMPRESA[no.gravidade] || 3.5, cor: SEVERITY[no.gravidade].hex, brilho: `brilho-${no.gravidade}`,
-    acao: `data-action="mapa-empresa" data-id="${esc(no.id)}"`, titulo: tt('{0}: gravidade {1}', [no.name, SEVERITY[no.gravidade].label.toLowerCase()]),
-    anel: no.balde !== 'sempedido'
+    acao: `data-action="mapa-empresa" data-id="${esc(no.id)}"`,
+    titulo: `${tt('{0}: gravidade {1}', [no.name, SEVERITY[no.gravidade].label.toLowerCase()])} · ${textoDoEstado(no)}`,
+    anel: anelDoNo(no), losango: no.gravidade === 'critica'
   })).join('');
   const nomeDe = (s) => rede.terceiros.find((x) => x.id === s.id);
   const pontosSatelites = satelites.map((s) => ponto({
@@ -2693,7 +3647,7 @@ function desenharRede(rede) {
   return `<svg data-rede viewBox="${r1(-W / 2)} ${r1(-H / 2)} ${r1(W)} ${r1(H)}" class="block h-auto w-full select-none" role="group" aria-label="${tt('Mapa das empresas que têm os teus dados, por área')}">
       <defs>${SEVERITY_ORDER.map((chave) => gradiente(`brilho-${chave}`, SEVERITY[chave].hex)).join('')}${gradiente('brilho-empresa', REDE.EMPRESA)}${gradiente('brilho-terceiro', REDE.TERCEIRO)}</defs>
       <rect data-action="mapa-limpar" x="${r1(-W / 2)}" y="${r1(-H / 2)}" width="${r1(W)}" height="${r1(H)}" fill="transparent"/>
-      ${fundos}${raiosAreas}${linhasRel}${nucleos}${pontosEmpresas}${pontosSatelites}
+      ${fundos}${linhasRel}${pontosEmpresas}${pontosSatelites}
       <g>${textos}</g>
     </svg>
     <div class="mt-2 flex items-center justify-between gap-3">
@@ -2755,7 +3709,7 @@ function aplicarZoom() {
   const ocupadas = [];
   const pontos = [];
   posicoes.forEach((p, id) => {
-    if (!naMoldura(p)) return;
+    if (id.startsWith('s:') || !naMoldura(p)) return; // o centro de uma área já não tem ponto
     const r = (raios.get(id) || 3) * s + u;
     pontos.push({ id, x1: p.x - r, x2: p.x + r, y1: p.y - r, y2: p.y + r });
   });
@@ -2944,13 +3898,104 @@ function ligarZoomDoMapa() {
   }, { passive: false });
 }
 
+/* --------------------------------------------------------------------------
+   Como se lê o mapa (a legenda e o desenho usam as mesmas peças):
+   - Cor, tamanho e forma = gravidade (a crítica é um losango vermelho, maior)
+   - Anel à volta = estado do pedido; sem anel = ainda sem pedido
+   - Contorno azul fino = o que escolheste
+   -------------------------------------------------------------------------- */
+const ANEIS = {
+  confirmar: { classe: 'mapa-anel', tracejado: true },           // pedido pendente: falta confirmar o envio
+  espera: { classe: 'mapa-anel' },                               // pedido enviado: à espera de resposta
+  atraso: { classe: 'mapa-anel mapa-anel-atraso' },              // o prazo passou sem resposta
+  respondeu: { classe: 'mapa-anel mapa-anel-ok' }                // a empresa já respondeu
+};
+
+// Em que estado está o pedido de uma empresa (ou '' se ainda não há pedido)
+function estadoDoNo(no) {
+  if (!no.ultimo || no.balde === 'sempedido') return '';
+  if (no.ultimo.status === 'awaiting_confirmation') return 'confirmar';
+  if (no.balde === 'atraso') return 'atraso';
+  if (no.balde === 'espera') return 'espera';
+  return 'respondeu';
+}
+
+function anelDoNo(no) {
+  return ANEIS[estadoDoNo(no)] || null;
+}
+
+function textoDoEstado(no) {
+  return {
+    confirmar: tt('pedido pendente: falta confirmares o envio'),
+    espera: tt('pedido enviado: à espera de resposta'),
+    atraso: tt('sem resposta no prazo'),
+    respondeu: tt('já respondeu ao pedido'),
+    '': tt('ainda sem pedido')
+  }[estadoDoNo(no)];
+}
+
+// Um ponto do mapa em ponto pequeno (legenda, listas): mesma cor, forma e anel que no desenho
+function marcaDoMapa({ gravidade = 'media', anel = null, escolhida = false, tamanho = 22, neutra = false } = {}) {
+  const r = (RAIO_EMPRESA[gravidade] || 3.5) * 1.25;
+  const R = gravidade === 'critica' ? r * 1.15 : r;
+  const cor = neutra ? '#807785' : SEVERITY[gravidade].hex; // neutra: só interessa o anel, não a gravidade
+  const corpo = gravidade === 'critica'
+    ? `<path d="M0 ${-R} L${R} 0 L0 ${R} L${-R} 0Z" fill="${cor}" stroke="${cor}" stroke-width="1" stroke-linejoin="round"/>`
+    : `<circle r="${r}" fill="${cor}"/>`;
+  return `<svg viewBox="-11 -11 22 22" width="${tamanho}" height="${tamanho}" aria-hidden="true" class="shrink-0 overflow-visible">
+    ${anel ? `<circle r="${R + 2.6}" class="${anel.classe}"${anel.tracejado ? ' stroke-dasharray="2.6 2.2"' : ''}/>` : ''}${corpo}
+    ${escolhida ? `<circle r="${R + 5}" class="mapa-sel"/>` : ''}
+  </svg>`;
+}
+
 function legendaDaRede(rede) {
-  const areas = new Set(rede.empresas.map((no) => no.sector)).size;
-  return `<p class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-      <span class="text-slate-300"><span class="font-semibold text-white">${rede.empresas.length}</span> ${plural(rede.empresas.length, tt('empresa'), tt('empresas'))} ${tt('em')} <span class="font-semibold text-white">${areas}</span> ${plural(areas, tt('área'), tt('áreas'))}</span>
-      ${SEVERITY_ORDER.map((chave) => `<span class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:${SEVERITY[chave].hex};box-shadow:0 0 8px ${SEVERITY[chave].hex}"></span><span class="text-slate-300">${SEVERITY[chave].label}</span></span>`).join('')}
+  const nos = rede.empresas;
+  const areas = new Set(nos.map((no) => no.sector)).size;
+  const comPedido = nos.filter((no) => estadoDoNo(no)).length;
+  const contagem = (n) => `<span class="ml-auto shrink-0 pl-2 font-display text-sm font-semibold ${n ? 'text-white' : 'text-slate-600'}">${n}</span>`;
+  const porGravidade = SEVERITY_ORDER.map((chave) => ({ chave, n: nos.filter((no) => no.gravidade === chave).length }));
+  const estados = [
+    { chave: 'confirmar', titulo: tt('Pedido pendente'), texto: tt('Abriste o email, mas ainda não confirmaste o envio.') },
+    { chave: 'espera', titulo: tt('Pedido enviado'), texto: tt('À espera de resposta: a empresa tem 30 dias.') },
+    { chave: 'atraso', titulo: tt('Sem resposta'), texto: tt('O prazo de 30 dias já passou.') },
+    { chave: 'respondeu', titulo: tt('Respondeu'), texto: tt('A empresa já respondeu ao pedido.') }
+  ].map((item) => ({ ...item, n: nos.filter((no) => estadoDoNo(no) === item.chave).length }));
+  const semPedido = nos.length - comPedido;
+  const gravidades = {
+    critica: tt('Crítica: muito grave'), alta: tt('Alta'), media: tt('Média'), baixa: tt('Baixa')
+  };
+  return `
+    <p class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-300">
+      <span><span class="font-semibold text-white">${nos.length}</span> ${plural(nos.length, tt('empresa'), tt('empresas'))} ${tt('em')} <span class="font-semibold text-white">${areas}</span> ${plural(areas, tt('área'), tt('áreas'))}</span>
+      <span><span class="font-semibold text-white">${comPedido}</span> ${tt('com pedido')}</span>
     </p>
-    <p class="mt-2 text-[11px] leading-4 text-mist">${tt('A cor e o tamanho mostram a gravidade de uma fuga. O anel verde marca um pedido enviado.')}</p>`;
+    <details class="mt-3 rounded-2xl border border-slate-800"${legendaAberta ? ' open' : ''}>
+      <summary class="flex cursor-pointer items-center justify-between gap-3 px-4 py-3 text-sm font-semibold text-slate-100">
+        ${tt('Como ler o mapa')}
+        <svg viewBox="0 0 16 16" class="legenda-seta h-4 w-4 shrink-0 text-slate-500 transition" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+      </summary>
+      <div class="grid gap-5 border-t border-slate-800 px-4 pb-4 pt-3 sm:grid-cols-2">
+        <section>
+          <h3 class="text-xs font-bold text-slate-200">${tt('Cor, tamanho e forma: gravidade')}</h3>
+          <p class="mt-1 text-[11px] leading-4 text-mist">${tt('Quão grave seria se os dados desta empresa se perdessem. Mais vermelho e maior = mais grave.')}</p>
+          <ul class="mt-2 flex flex-col">
+            ${porGravidade.map(({ chave, n }) => `<li class="flex items-center gap-2.5 py-1 text-xs text-slate-300">${marcaDoMapa({ gravidade: chave })}<span>${gravidades[chave]}</span>${contagem(n)}</li>`).join('')}
+          </ul>
+        </section>
+        <section>
+          <h3 class="text-xs font-bold text-slate-200">${tt('Anel à volta: estado do pedido')}</h3>
+          <p class="mt-1 text-[11px] leading-4 text-mist">${tt('Sem anel, ainda não pediste nada a essa empresa.')}</p>
+          <ul class="mt-2 flex flex-col">
+            ${estados.map(({ chave, titulo, texto, n }) => `<li class="flex items-center gap-2.5 py-1 text-xs text-slate-300">${marcaDoMapa({ gravidade: 'baixa', anel: ANEIS[chave], neutra: true })}<span class="min-w-0"><span class="block font-semibold text-slate-100">${titulo}</span><span class="block text-[11px] leading-4 text-mist">${texto}</span></span>${contagem(n)}</li>`).join('')}
+            <li class="flex items-center gap-2.5 py-1 text-xs text-slate-300">${marcaDoMapa({ gravidade: 'baixa', neutra: true })}<span class="font-semibold text-slate-100">${tt('Ainda sem pedido')}</span>${contagem(semPedido)}</li>
+          </ul>
+        </section>
+        <p class="flex items-center gap-2.5 text-[11px] leading-4 text-mist sm:col-span-2">
+          ${marcaDoMapa({ gravidade: 'baixa', escolhida: true, neutra: true })}
+          <span>${tt('Contorno azul fino: a empresa ou a área que escolheste. Os pontos lilás são serviços que enviam emails em nome de uma empresa (aparecem quando a escolhes).')}</span>
+        </p>
+      </div>
+    </details>`;
 }
 
 // Todas as empresas da análise, mais as que têm pedidos mas já não estão na lista.
@@ -3004,8 +4049,9 @@ function detalheDoMapa(nos, rede) {
   // Nada escolhido: uma frase e as três empresas mais graves
   if (!sel) {
     const primeiras = ordenar(nos).slice(0, 3);
-    return `<p class="text-sm text-slate-300"><span class="lg:hidden">${tt('Toca')}</span><span class="hidden lg:inline">${tt('Clica')}</span> ${tt('num ponto para veres o que podes fazer.')}</p>
-      ${primeiras.length ? `<p class="mt-3 text-xs font-semibold text-slate-400">${tt('Começa pelas mais graves')}</p>${linhas(primeiras, true)}` : ''}`;
+    return `<p class="text-sm text-slate-300"><span class="lg:hidden">${tt('Toca')}</span><span class="hidden lg:inline">${tt('Clica')}</span> ${tt('num ponto ou numa área para veres o que podes fazer.')}</p>
+      ${primeiras.length ? `<p class="mt-3 text-xs font-semibold text-slate-400">${tt('Começa pelas mais graves')}</p>${linhas(primeiras, true)}` : ''}
+      ${nos.length >= 2 ? `<button data-action="lote" data-onde="mapa" type="button" class="mt-3 text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${tt('Pedir o mesmo a várias empresas de uma vez')}</button>` : ''}`;
   }
 
   if (sel.tipo === 'terceiro') {
@@ -3030,8 +4076,8 @@ function detalheDoMapa(nos, rede) {
   const setor = SECTORS[no.sector] || SECTORS.outros;
   const ev = no.empresa?.evidence;
   const pedidosDaEmpresa = pedidosDaContaSelecionada()
-  .filter((pedido) => pedido.companyId === no.id && pedido.status !== 'draft')
-  .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .filter((pedido) => pedido.companyId === no.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const historico = pedidosDaEmpresa.map((pedido) => `
     <div class="flex items-center justify-between gap-3 border-b border-slate-800 py-2 last:border-b-0">
@@ -3062,7 +4108,9 @@ function detalheDoMapa(nos, rede) {
         </button>`;
       }).join('')}
     </div>` : '';
-  return `${cabecalho(bola((SEVERITY[no.gravidade] || SEVERITY.media).hex), esc(no.name), `${esc(setor.label)}${ev ? tt(' · ≈ {0} emails', [ev.totalRecebidos ?? ev.count]) : ''}`)}
+  const situacao = textoDoEstado(no);
+  return `${cabecalho(marcaDoMapa({ gravidade: no.gravidade, anel: anelDoNo(no), tamanho: 24 }), esc(no.name), `${esc(setor.label)}${ev ? tt(' · ≈ {0} emails', [ev.totalRecebidos ?? ev.count]) : ''}`)}
+    <p class="mt-3 flex items-center gap-2 rounded-xl border border-slate-800 px-3 py-2 text-xs font-semibold text-slate-200">${marcaDoMapa({ gravidade: 'baixa', neutra: true, anel: anelDoNo(no), tamanho: 18 })}<span>${esc(situacao.charAt(0).toUpperCase() + situacao.slice(1))}</span></p>
     ${porque(no.gravidade, no.motivo)}
     ${ligacoes}
     ${direitos}
@@ -3082,9 +4130,8 @@ function linhaDoMapa(no, mostrarArea) {
   } else if (no.empresa && !semContacto) {
     acao = `<button data-action="mapa-empresa" data-id="${esc(no.id)}" type="button" class="shrink-0 rounded-lg bg-white px-3 py-1.5 text-[11px] font-bold text-ink">${tt('Ver opções')}</button>`;
   }
-  const cor = SEVERITY[no.gravidade].hex;
   return `<div class="flex items-center gap-3 border-b border-slate-800 py-2.5 last:border-b-0">
-    <span class="h-2.5 w-2.5 shrink-0 rounded-full" style="background:${cor}"></span>
+    ${marcaDoMapa({ gravidade: no.gravidade, anel: anelDoNo(no), tamanho: 20 })}
     <button data-action="mapa-empresa" data-id="${esc(no.id)}" type="button" class="min-w-0 flex-1 text-left">
       <span class="flex items-center gap-1.5 truncate text-sm font-semibold">${esc(no.name)}${mostrarArea ? `<span class="text-slate-500" title="${esc(setor.label)}">${icone(no.sector, 'h-3.5 w-3.5')}</span>` : ''}</span>
       <span class="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-mist">${iconeGravidade(no.gravidade, 8)}<span>${SEVERITY[no.gravidade].label}</span><span>·</span><span class="truncate">${esc(texto)}</span></span>
@@ -3096,7 +4143,7 @@ function linhaDoMapa(no, mostrarArea) {
 function alternarSelecao(tipo, chave) {
   const igual = selecaoMapa && selecaoMapa.tipo === tipo && selecaoMapa.chave === chave;
   selecaoMapa = igual ? null : { tipo, chave };
-  renderPedidos();
+  renderMapa();
   if (selecaoMapa) document.getElementById('map-detail').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -3125,9 +4172,7 @@ function criarCartaoPedido(pedido) {
   }
 
   const acoes = [];
-  if (pedido.status === 'draft') {
-    acoes.push(botao('reabrir', pedido.id, tt('Abrir na app de email'), 'primary'), botao('apagar-rascunho', pedido.id, tt('Apagar rascunho'), 'ghost'));
-  } else if (pedido.status === 'awaiting_confirmation') {
+  if (pedido.status === 'awaiting_confirmation') {
     acoes.push(botao('confirmar-envio', pedido.id, tt('Sim, enviei'), 'primary'), botao('nao-enviado', pedido.id, tt('Ainda não'), 'secondary'));
   } else if (pedido.status === 'sent') {
     acoes.push(botao('resposta', pedido.id, tt('Registar resposta'), 'primary'));
@@ -3187,6 +4232,7 @@ function abrirFolha({ titulo, texto, lista = [], nota = '', opcoes, aoFecharFora
   opcoesFolha = opcoes;
   abrirFolha.aoFecharFora = aoFecharFora;
   folhaAberta = true;
+  esconderAvisoAutomatico();
   document.getElementById('sheet-title').textContent = titulo;
   document.getElementById('sheet-text').textContent = texto;
   // Lista opcional de pontos [título, texto] e uma nota antes dos botões
@@ -3219,6 +4265,7 @@ function fecharFolha() {
   folha.classList.remove('flex');
   folhaAberta = false;
   opcoesFolha = [];
+  retomarVerificacao();
 }
 
 /* ==========================================================================
@@ -3235,26 +4282,23 @@ function tratarClique(evento) {
       case 'fechar-auth': fecharAuthModal(); break;
       case 'login-google-auth': loginGoogleAuth().catch((error) => mostrarToast(error.message || tt('Não foi possível iniciar sessão.'))); break;
       case 'entrar-supabase': abrirAuthModal(); break;
-      case 'sair-supabase': sairSupabase().catch((error) => mostrarToast(error.message || tt('Não foi possível terminar sessão.'))); break;
+      case 'sair-supabase': confirmarSair(); break;
       case 'perfil-supabase': abrirPerfilSupabase(); break;
       case 'plus': abrirPlus(alvo.dataset.onde); break;
       default: tratarAcaoClique(alvo, action, { id, right, kind, sector, bucket, index }); break;
     }
     return;
   }
-
-  const nav = evento.target.closest('[data-nav]');
-  if (nav && nav.dataset.nav !== 'inicio' && !autenticado()) {
-    evento.preventDefault();
-    mostrarToast(tt('Cria uma conta para acederes a esta área.'));
-    abrirAuthModal();
-    return;
-  }
 }
 
 function tratarAcaoClique(alvo, action, dados) {
   const { id, right, kind, sector, bucket, index } = dados;
+  if (action.startsWith('lote-')) {
+    tratarCliqueLote(action, alvo);
+    return;
+  }
   switch (action) {
+    case 'lote': abrirLote(alvo.dataset.onde || 'pedidos'); break;
     case 'setor':
       filtroSetor = filtroSetor === sector ? 'todos' : sector;
       filtroTipo = 'todas';
@@ -3266,7 +4310,8 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'pedido': prepararPedido(id, right, alvo.dataset.account || ''); break;
     case 'mais': mostrarMaisOpcoes(id); break;
     case 'gerir': irParaMapa(id); break;
-    case 'ver-area': selecaoMapa = { tipo: 'setor', chave: sector }; location.hash = '#pedidos'; break;
+    case 'ver-area': abrirMapa({ setor: sector }); break;
+    case 'abrir-mapa': abrirMapa(); break; // o link (se for um <a>) fica nos Resultados: não muda de página
     case 'entrar-teste': entrarNoTeste(); break;
     case 'recusar-teste': recusarTeste(); break;
     case 'saber-mais-teste': mostrarOQueEEnviado(); break;
@@ -3285,19 +4330,15 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'apagar-emails': apagarEmailsEmpresa(id); break;
     case 'mapa-zoom': botaoDeZoom(alvo.dataset.zoom); break;
     case 'modo-resultados':
-      if (alvo.dataset.modo === 'mapa') {
-        location.hash = '#pedidos';
-        break;
-      }
-      modoResultados = ['lista', 'areas'].includes(alvo.dataset.modo) ? alvo.dataset.modo : 'lista';
+      // «Mapa» é só mais uma forma de ver as empresas: continua nos Resultados
+      modoResultados = ['lista', 'areas', 'mapa'].includes(alvo.dataset.modo) ? alvo.dataset.modo : 'lista';
+      if (modoResultados === 'mapa') animarMapa = true;
       renderPainel();
       break;
     case 'descartar': definirDescartada(id, true); break;
     case 'repor-descartadas': estado.empresas.forEach((empresa) => { empresa.dismissed = false; }); guardarEstado(); renderTudo(); break;
     case 'confirmar-envio': confirmarEnvio(id); break;
     case 'nao-enviado': marcarNaoEnviado(id); break;
-    case 'reabrir': reabrirRascunho(id); break;
-    case 'apagar-rascunho': apagarRascunho(id); break;
     case 'resposta': registarResposta(id); break;
     case 'insistir': enviarInsistencia(id); break;
     case 'sem-resposta': aplicarResultado(id, 'no_reply'); break;
@@ -3311,14 +4352,7 @@ function tratarAcaoClique(alvo, action, dados) {
         mostrarLimitePedidosAtingido();
         break;
       }
-      if (pedido.status === 'sent') {
-        const agora = new Date().toISOString();
-        pedido.sentDates = [...new Set([...(pedido.sentDates || []), agora])];
-        guardarEstado();
-        registarEvento('pedido_reenviado', { direito: pedido.right, area: pedido.companySector });
-        renderLimitePedidos();
-      }
-      abrirEmail(pedido.email, RIGHTS[pedido.right].subject, RIGHTS[pedido.right].body(pedido.companyName), () => {}, contaDoPedido(pedido));
+      abrirPedidoExistente(pedido, 'reenvio');
       break;
     }
     case 'pedir-acesso': pedirAcessoAoTeste(); break;
@@ -3329,15 +4363,15 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'mapa-setor': alternarSelecao('setor', sector); break;
     case 'mapa-empresa': alternarSelecao('empresa', id); break;
     case 'mapa-terceiro': alternarSelecao('terceiro', id); break;
-    case 'mapa-limpar': selecaoMapa = null; renderPedidos(); break;
-    case 'ver-pedido': mostrarPedido(id); break;
-    case 'ver-no-mapa': selecaoMapa = { tipo: 'empresa', chave: id }; break; // o link muda a página
+    case 'mapa-limpar': selecaoMapa = null; renderMapa(); break;
+    case 'ver-pedido': irParaPedido(id); break;
     case 'opcao-folha': {
       const opcao = opcoesFolha[Number(index)];
       fecharFolha();
       if (opcao) opcao.acao();
       break;
     }
+    case 'ativar-avisos': ativarAvisosNoDispositivo(); break;
     case 'ativar-monitorizacao': ativarMonitorizacao(); break;
     case 'desativar-monitorizacao': desativarMonitorizacao(); break;
     case 'verificar-monitorizacao': verificarMonitorizacao(true); break;
@@ -3384,8 +4418,195 @@ function limparTudo() {
   limparMonitorizacaoDeContaRemovida([]);
   renderResumo.novaAnalise = false;
   selecaoMapa = null;
+  apagarTodasAsReservas(); // «tudo deste dispositivo» inclui os dados guardados de contas que já saíram
   try { localStorage.removeItem(STORAGE_KEY); } catch (erro) { /* sem armazenamento */ }
+  if (autenticado()) garantirDonoDosDados(); // a conta continua a ser a mesma, agora sem dados
   renderTudo();
+}
+
+/* ==========================================================================
+   Sessão: de quem são os dados guardados neste dispositivo
+   --------------------------------------------------------------------------
+   Os resultados da análise ficam só neste dispositivo, mas são da conta que os criou.
+   - Com a sessão iniciada, as páginas mostram os dados dessa conta.
+   - Ao sair, os dados vão para uma «reserva» da conta (neste dispositivo) e as páginas ficam
+     vazias, mas continuam todas acessíveis.
+   - Ao voltar a entrar com a mesma conta, os dados regressam: não é preciso analisar outra vez.
+   - Quem entra com outra conta nunca vê os dados da anterior (ficam na reserva dela).
+   - «Apagar» apaga mesmo: dados à vista e reservas.
+   ========================================================================== */
+
+function temDadosNesteDispositivo() {
+  return estado.empresas.length > 0 || estado.pedidos.length > 0
+    || contasAtivas().some((conta) => conta.analisadoEm || (conta.empresas || []).length > 0);
+}
+
+// A conta de quem tem a sessão iniciada: o email identifica-a mesmo que entre por outro caminho (Google, palavra-passe)
+function donoDaSessao(sessao = supabaseSession) {
+  const utilizador = sessao?.user;
+  if (!utilizador) return null;
+  return { id: String(utilizador.id || ''), email: String(utilizador.email || '').trim().toLowerCase() };
+}
+
+function estadoTemDono() {
+  return Boolean(estado.donoVeto || estado.donoEmail);
+}
+
+function estadoPertenceA(dono) {
+  if (!dono) return false;
+  const mesmoId = Boolean(dono.id && estado.donoVeto && dono.id === estado.donoVeto);
+  const mesmoEmail = Boolean(dono.email && estado.donoEmail && dono.email === estado.donoEmail);
+  return mesmoId || mesmoEmail;
+}
+
+function chaveDaReservaDoEstado() {
+  if (!estadoTemDono()) return RESERVA_SEM_DONO;
+  return PREFIXO_RESERVA + (estado.donoEmail || `id-${estado.donoVeto}`);
+}
+
+function chaveDaReservaDe(dono) {
+  return PREFIXO_RESERVA + (dono.email || `id-${dono.id}`);
+}
+
+function lerReserva(chave) {
+  if (reservasEmMemoria.has(chave)) return reservasEmMemoria.get(chave);
+  try { return JSON.parse(localStorage.getItem(chave) || 'null'); } catch (erro) { return null; }
+}
+
+function guardarReserva(chave) {
+  const completo = estadoSerializavel();
+  const reserva = { versao: 1, guardadoEm: new Date().toISOString(), estado: {}, monitorizacao: JSON.parse(JSON.stringify(monitorizacao)) };
+  CAMPOS_DA_CONTA.forEach((campo) => { if (completo[campo] !== undefined) reserva.estado[campo] = completo[campo]; });
+  reservasEmMemoria.set(chave, reserva);
+  try { localStorage.setItem(chave, JSON.stringify(reserva)); } catch (erro) { /* fica só em memória */ }
+}
+
+function apagarReserva(chave) {
+  reservasEmMemoria.delete(chave);
+  try { localStorage.removeItem(chave); } catch (erro) { /* sem armazenamento */ }
+}
+
+function apagarTodasAsReservas() {
+  reservasEmMemoria.clear();
+  try {
+    Object.keys(localStorage).filter((chave) => chave.startsWith(PREFIXO_RESERVA)).forEach((chave) => localStorage.removeItem(chave));
+  } catch (erro) { /* sem armazenamento */ }
+}
+
+// Deixa as páginas sem dados da conta e mantém o que é do dispositivo
+function esvaziarDadosDaConta() {
+  CAMPOS_DA_CONTA.forEach((campo) => { delete estado[campo]; });
+  Object.assign(estado, { empresas: [], pedidos: [], contas: [], contaSelecionada: 'todas', analisadoEm: null, demo: false });
+  monitorizacao = { ativa: false, frequencia: 'semanal', verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
+  guardarMonitorizacao();
+  // O que estava escolhido ou aberto era dos dados que saíram
+  selecaoMapa = null;
+  filtroSetor = 'todos';
+  filtroTipo = 'todas';
+  modoResultados = 'lista';
+  pedidoParaMostrar = null;
+  renderResumo.novaAnalise = false;
+  if (lote && lote.passo !== 'enviar') fecharLote();
+  if (folhaAberta) fecharFolha();
+  guardarEstado();
+}
+
+function aplicarReserva(reserva) {
+  if (!reserva?.estado) return false;
+  CAMPOS_DA_CONTA.forEach((campo) => { delete estado[campo]; });
+  if (!aplicarEstadoGuardado({ empresas: [], pedidos: [], ...reserva.estado })) return false;
+  monitorizacao = { ...monitorizacao, ...(reserva.monitorizacao || {}) };
+  guardarMonitorizacao();
+  return true;
+}
+
+// Há sessão (arranque, login, renovação): as páginas passam a mostrar os dados DESTA conta
+function garantirDonoDosDados() {
+  const dono = donoDaSessao();
+  if (!dono) return;
+  if (estadoPertenceA(dono)) {
+    if (estado.donoVeto !== dono.id || estado.donoEmail !== dono.email) {
+      estado.donoVeto = dono.id;
+      estado.donoEmail = dono.email;
+      guardarEstado();
+    }
+    return;
+  }
+  const dadosDeOutraConta = estadoTemDono() && temDadosNesteDispositivo();
+  const dadosSemDono = !estadoTemDono() && temDadosNesteDispositivo(); // de antes de haver contas: passam a ser desta
+  if (dadosDeOutraConta) guardarReserva(chaveDaReservaDoEstado()); // a outra conta fica com os dela, na reserva
+  if (!dadosSemDono) {
+    // A reserva desta conta: pelo email; ou pelo id, se foi guardada por uma versão que só conhecia o id; ou a dos dados antigos sem dono
+    const chave = [chaveDaReservaDe(dono), `${PREFIXO_RESERVA}id-${dono.id}`, RESERVA_SEM_DONO].find((candidata) => lerReserva(candidata)) || '';
+    const reserva = chave ? lerReserva(chave) : null;
+    esvaziarDadosDaConta();
+    if (reserva && aplicarReserva(reserva)) apagarReserva(chave); // voltam os dados desta conta: não é preciso analisar outra vez
+  }
+  estado.donoVeto = dono.id;
+  estado.donoEmail = dono.email;
+  guardarEstado();
+}
+
+// Não há sessão (saída, ou arranque sem sessão): os dados da conta vão para a reserva e as páginas ficam vazias
+function guardarDadosDaConta() {
+  const comDados = temDadosNesteDispositivo();
+  if (comDados) guardarReserva(chaveDaReservaDoEstado());
+  if (comDados || estadoTemDono()) esvaziarDadosDaConta();
+}
+
+// As contas de Gmail associadas à conta Veto (no servidor) aparecem, ainda sem análise, em qualquer dispositivo
+async function sincronizarContasRemotas() {
+  const dono = donoDaSessao();
+  if (!dono) return;
+  try {
+    const emails = await contasRemotas();
+    const agora = donoDaSessao();
+    if (!agora || !estadoPertenceA(agora) || agora.id !== dono.id) return; // a sessão mudou enquanto esperávamos
+    let mudou = false;
+    emails.forEach((email) => {
+      if (!contasAtivas().some((conta) => conta.email?.toLowerCase() === email.toLowerCase())) {
+        estado.contas.push({ email, empresas: [], analisadoEm: null, emailsAnalisados: 0 });
+        mudou = true;
+      }
+    });
+    if (mudou) guardarEstado();
+    renderTudo();
+  } catch (erro) {
+    console.error('Não foi possível carregar as contas associadas:', erro);
+  }
+}
+
+// Ao saber que há sessão (arranque ou login): retoma o que estava à espera dela
+function aoEntrarNaConta() {
+  retomarVerificacao();
+  setTimeout(verificarPendente, 600);
+  sincronizarContasRemotas();
+}
+
+// Sair da conta: o que ficou guardado neste dispositivo deixa de aparecer. Quem tem dados escolhe se também os apaga.
+function confirmarSair() {
+  const sair = (apagar) => terminarSessao(apagar).catch((erro) => mostrarToast(erro.message || tt('Não foi possível terminar sessão.')));
+  if (!temDadosNesteDispositivo()) {
+    sair(false);
+    return;
+  }
+  abrirFolha({
+    titulo: tt('Sair da conta?'),
+    texto: tt('Os resultados da análise e os teus pedidos ficam guardados só neste dispositivo. Depois de saíres, deixas de os ver até voltares a entrar com esta conta.'),
+    nota: tt('Se este dispositivo for partilhado, apaga os dados antes de sair.'),
+    opcoes: [
+      { label: tt('Sair'), estilo: 'primary', acao: () => sair(false) },
+      { label: tt('Sair e apagar os dados deste dispositivo'), estilo: 'secondary', acao: () => sair(true) },
+      { label: tt('Cancelar'), estilo: 'ghost', acao: () => {} }
+    ]
+  });
+}
+
+async function terminarSessao(apagarDados) {
+  await sairSupabase(); // termina a sessão: os dados vão para a reserva da conta e as páginas ficam vazias
+  if (apagarDados) limparTudo(); // apaga os dados e as reservas deste dispositivo
+  else renderTudo();
+  mostrarToast(apagarDados ? tt('Sessão terminada e dados apagados deste dispositivo.') : tt('Sessão terminada.'));
 }
 
 /* ==========================================================================
@@ -3454,7 +4675,12 @@ function mostrarLimitePedidosAtingido() {
 function renderLimitePedidos() {
   const el = document.getElementById('requests-limit');
   if (!el) return;
-  
+
+  if (!autenticado()) {
+    el.textContent = '';
+    return;
+  }
+
   if (temPlus()) {
     el.textContent = tt('Pedidos ilimitados (Veto+)');
     el.classList.add('text-slate-500');
@@ -3725,10 +4951,20 @@ function atualizarStatus(mensagem, isError = false) {
   status.textContent = mensagem;
 }
 
-function mostrarToast(mensagem) {
+function mostrarToast(mensagem, duracao = 2800, automatico = false) {
   const toast = document.getElementById('toast');
   toast.textContent = mensagem;
   toast.classList.remove('hidden');
+  mostrarToast.automatico = automatico;
   clearTimeout(mostrarToast.timer);
-  mostrarToast.timer = setTimeout(() => toast.classList.add('hidden'), 2800);
+  mostrarToast.timer = setTimeout(() => toast.classList.add('hidden'), duracao);
+}
+
+// Os avisos que a app dá sozinha (prazos a acabar) saem do caminho quando abres uma janela:
+// já os viste e não devem tapar os botões.
+function esconderAvisoAutomatico() {
+  if (!mostrarToast.automatico) return;
+  clearTimeout(mostrarToast.timer);
+  document.getElementById('toast').classList.add('hidden');
+  mostrarToast.automatico = false;
 }

@@ -4,7 +4,7 @@ const privacyContent = document.getElementById('privacy-content');
 const privacyPortuguese = privacyContent.innerHTML;
 const privacyEnglish = `
     <h1 id="privacy-title">Privacy policy</h1>
-    <p class="data" id="privacy-date">Last updated: 20 October 2026</p>
+    <p class="data" id="privacy-date">Last updated: 27 November 2026</p>
 
     <div class="resumo">
       <p>In short</p>
@@ -29,7 +29,7 @@ const privacyEnglish = `
       <li>reads your account address, so requests can be opened in the correct account when you send them.</li>
     </ul>
     <p>Veto <strong>does not read the body or attachments</strong> of your emails.</p>
-    <p><strong>Sending requests to several companies (authorisation to send emails).</strong> If you choose to send the same request to several companies, Veto first shows you everything that will be sent: the account, recipients, subject and text. Only after you accept does Google ask for permission to send emails on your behalf, and Veto sends one request to each company through Gmail. Copies remain in your Sent folder.</p>
+    <p><strong>Sending a request through Veto (authorisation to send emails).</strong> If you choose to have Veto send a request, to one company or to several at once, Veto first shows you everything that will be sent in the app: the account, recipients, subject and text. Only after you accept does Google ask for permission to send emails on your behalf, and Veto sends one request to each company through your Gmail. Veto also reads the address of the chosen account, to confirm it is the one you analysed, and cancels the authorisation as soon as sending ends. Copies remain in your Sent folder. If you prefer, you can open the email in your own application and send it yourself: in that case Veto does not ask for this authorisation.</p>
     <p><strong>Deleting a company’s emails (authorisation to manage emails).</strong> If you choose to delete a company’s emails, Veto finds messages received from that company and moves them to Gmail’s <strong>Trash</strong>, where they remain for 30 days and can be recovered. It does not permanently delete anything or touch emails you sent. You can also do this manually: Veto opens the Gmail search.</p>
     <p>All of this happens in your browser. Gmail data is not sent to Veto servers or third parties. You can review or remove authorisations at any time at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">myaccount.google.com/permissions</a>.</p>
 
@@ -39,13 +39,15 @@ const privacyEnglish = `
       <li>the list of companies found: name, domain, area, number of emails, dates and the service that sends emails on their behalf (for example, Mailchimp);</li>
       <li>the requests you prepare and the status of each one;</li>
       <li>when you moved a company’s emails to Trash, and how many;</li>
-      <li>the address of the account analysed.</li>
+      <li>the address of the account analysed;</li>
+      <li>the address of your Veto account, to know whose data this is.</li>
     </ul>
-    <p>Email subjects are not stored. None of this is sent to Veto. You can delete everything in <strong>Map › Delete everything from this device</strong>, or by clearing site data in your browser.</p>
+    <p>Email subjects are not stored. None of this is sent to Veto.</p>
+    <p>When you sign out without deleting anything, this data stays on this device, hidden, and comes back when you sign in again with the same account, so you do not have to analyse again. Anyone signing in with a different account does not see it. To remove it, choose <strong>Sign out and delete this device’s data</strong> when you sign out, or use <strong>Requests › Delete everything from this device</strong>; you can also clear site data in your browser.</p>
 
     <h2>4. Requests to companies</h2>
-    <p>GDPR requests are prepared in Veto. A request to one company is sent by you from your own email application (Gmail, Outlook or another). A request to several companies is sent by Veto through your Gmail, after you accept what will be sent. In both cases, Veto does not store copies of messages outside your device.</p>
-    <p>Privacy contacts come from Veto’s catalogue: addresses and forms published by companies, verified by the team or recorded in the open Datenanfragen.de database (CC0 licence). The app shows the source and date of each contact. If a company is not in the catalogue, confirm its email in its privacy policy; we never guess addresses.</p>
+    <p>GDPR requests are prepared and reviewed in Veto: you see the full email (recipient, subject and text) before it leaves. Then you choose: either you accept and Veto sends the request through your Gmail, to one company or to several at once (see section 2), or you open the email in your own application (Gmail, Outlook or another) and send it yourself. In both cases, Veto does not store copies of messages outside your device.</p>
+    <p>In this test version, Veto does not yet have a verified catalogue of privacy contacts. For each company it suggests a likely address and marks it as estimated: before Veto sends a request, you must confirm that address or correct it, preferably from the company’s privacy policy. In the final version, contacts come from a verified catalogue (addresses and forms published by the companies themselves or recorded in the open Datenanfragen.de database, CC0 licence), and the app shows the source and date of each one.</p>
 
     <h2>5. Anonymous statistics (only if you accept)</h2>
     <p>To learn whether Veto is useful, you can agree to let us count anonymously what you do in the app. If you accept, we send:</p>

@@ -1,6 +1,8 @@
 
 'use strict';
 
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.5' });
+
 /* ==========================================================================
    Veto+ (subscrição)
    - A subscrição e o limite de contas são confirmados no Supabase através do webhook do Stripe.
@@ -18,13 +20,16 @@ const PLUS = {
     ['Várias contas', 'Junta os teus emails pessoais e de trabalho numa só análise.', true],
     ['Limpeza profunda', 'Cancela as subscrições todas de uma vez e apaga os emails antigos dessas empresas.', false],
     ['Análise contínua', 'A contagem de emails e a gravidade de cada empresa sempre atualizadas.', false],
-    ['Pedidos acompanhados', 'Segue cada pedido ao DPO, avisa quando o prazo passa e prepara a insistência.', false]
+    // O acompanhamento dos prazos dos pedidos é grátis e está sempre ligado (ver «Monitorização contínua» na página Pedidos)
+    ['Pedidos ilimitados', 'Sem o limite do plano grátis: envia quantos pedidos quiseres, a uma empresa ou a várias de uma vez.', true]
   ]
 };
 
 const PLUS_KEY = 'veto.plus.v1';
 let plus = null;
 let supabaseSession = null;
+// Só depois de saber se há sessão é que o Início mostra a introdução ou os resultados (sem login configurado, não há nada a esperar)
+let sessaoConhecida = !supabaseClient;
 
 const MONITOR_KEY = 'veto.plus.monitorizacao.v1';
 
@@ -112,14 +117,37 @@ function noticiasDasMinhasEmpresas() {
   );
 }
 
+// Frases da frequência: cada uma com a sua tradução
+function textoDaFrequencia(chave = monitorizacao.frequencia) {
+  return {
+    diaria: tt('todos os dias'),
+    semanal: tt('todas as semanas'),
+    mensal: tt('todos os meses')
+  }[chave] || tt('todas as semanas');
+}
+
+function limiteDaFrequencia(chave = monitorizacao.frequencia) {
+  return {
+    diaria: tt('uma vez por dia'),
+    semanal: tt('uma vez por semana'),
+    mensal: tt('uma vez por mês')
+  }[chave] || tt('uma vez por semana');
+}
+
+// A partir de que dia o Veto volta a verificar
+function proximaVerificacao() {
+  const ultima = monitorizacao.verificadaEm ? new Date(monitorizacao.verificadaEm).getTime() : Date.now();
+  return new Date(ultima + intervaloMonitorizacao()).toISOString();
+}
+
 function verificarMonitorizacao(forcar = false) {
   if (!monitorizacao.ativa) {
-    mostrarToast('Ativa primeiro a monitorização.');
+    mostrarToast(tt('Liga primeiro as novidades.'));
     return;
   }
 
   if (!estado.empresas.length) {
-    mostrarToast('Faz primeiro uma análise do Gmail.');
+    mostrarToast(tt('Faz primeiro uma análise do Gmail.'));
     return;
   }
 
@@ -129,7 +157,7 @@ function verificarMonitorizacao(forcar = false) {
     Date.now() - new Date(monitorizacao.verificadaEm).getTime()
       < intervaloMonitorizacao()
   ) {
-    mostrarToast(`A próxima verificação está definida para ${monitorizacao.frequencia}.`);
+    mostrarToast(tt('Já verificámos há pouco. A próxima verificação é a partir de {0}.', [formatarData(proximaVerificacao())]));
     return;
   }
 
@@ -162,8 +190,8 @@ function verificarMonitorizacao(forcar = false) {
     'Notification' in window &&
     Notification.permission === 'granted'
   ) {
-    new Notification('Atualização do Veto+', {
-      body: `${total} novidade${total === 1 ? '' : 's'} desde a última verificação.`
+    new Notification(tt('Novidades do Veto+'), {
+      body: tt('{0} {1} desde a última verificação.', [total, plural(total, tt('novidade'), tt('novidades'))])
     });
   }
 
@@ -171,8 +199,8 @@ function verificarMonitorizacao(forcar = false) {
 
   mostrarToast(
     total
-      ? `${total} novidade${total === 1 ? '' : 's'} encontrada${total === 1 ? '' : 's'}.`
-      : 'Nenhuma novidade desde a última verificação.'
+      ? tt('{0} {1}. Vê-as nesta página.', [total, plural(total, tt('novidade encontrada'), tt('novidades encontradas'))])
+      : tt('Nada de novo desde a última verificação.')
   );
 }
 
@@ -183,7 +211,7 @@ function alterarFrequenciaMonitorizacao(frequencia) {
   guardarMonitorizacao();
   renderMonitorizacao();
   if (monitorizacao.ativa) {
-    mostrarToast(tt('Frequência alterada para {0}.', [frequencia]));
+    mostrarToast(tt('Vou verificar {0}.', [textoDaFrequencia(frequencia)]));
   }
 }
 
@@ -204,33 +232,35 @@ function ativarMonitorizacao() {
   }
 
   if (!estado.empresas.length) {
-    mostrarToast(tt('Faz primeiro uma análise do Gmail para ativar a monitorização.'));
+    mostrarToast(tt('Faz primeiro uma análise do Gmail para ligares as novidades.'));
     return;
   }
 
   const frequencia =
-    document.querySelector('input[name="monitor-frequencia"]:checked')?.value || 'semanal';
+    document.querySelector('input[name="monitor-frequencia"]:checked')?.value || monitorizacao.frequencia || 'semanal';
 
   abrirFolha({
-    titulo: tt('Ativar monitorização contínua?'),
-    texto: tt('O Veto vai verificar periodicamente ({0}) se existem empresas ou notícias novas quando abrires a app. Tudo corre apenas neste dispositivo — nenhum servidor guarda os teus tokens.', [frequencia]),
+    titulo: tt('Ligar as novidades sobre as tuas empresas?'),
+    texto: tt('O Veto vai ver {0}, quando abrires a app, se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas. Tudo corre só neste dispositivo.', [textoDaFrequencia(frequencia)]),
     lista: [
-      [tt('Permissão necessária'), tt('O sistema vai pedir permissão para te mostrar notificações locais quando houver novidades.')],
-      [tt('Como revogar'), tt('Podes desligar a monitorização a qualquer momento nesta página ou desativar as notificações do Veto nas definições do sistema operativo.')]
+      [tt('Onde vês as novidades'), tt('Nesta página. Se deres autorização, o browser também te avisa.')],
+      [tt('Como desligar'), tt('Quando quiseres, com o botão «Desligar» desta página.')]
     ],
     opcoes: [
-      { label: tt('Continuar e ativar'), estilo: 'primary', acao: () => concluirAtivacaoMonitorizacao(frequencia) },
+      { label: tt('Ligar'), estilo: 'primary', acao: () => concluirAtivacaoMonitorizacao(frequencia) },
       { label: tt('Agora não'), estilo: 'ghost', acao: () => {} }
     ]
   });
 }
 
 async function concluirAtivacaoMonitorizacao(frequencia) {
-  if ('Notification' in window && Notification.permission !== 'granted') {
-    const permissao = await Notification.requestPermission();
-    if (permissao !== 'granted') {
-      mostrarToast(tt('A monitorização precisa de permissão para mostrar notificações.'));
-      return;
+  // Os avisos do browser são um extra: sem eles, as novidades aparecem na mesma nesta página
+  let avisos = 'Notification' in window ? Notification.permission : 'denied';
+  if ('Notification' in window && avisos === 'default') {
+    try {
+      avisos = await Notification.requestPermission();
+    } catch (erro) {
+      avisos = 'denied';
     }
   }
 
@@ -247,7 +277,12 @@ async function concluirAtivacaoMonitorizacao(frequencia) {
 
   guardarMonitorizacao();
   renderMonitorizacao();
-  mostrarToast(tt('Monitorização ativada. A primeira verificação fica como referência.'));
+  mostrarToast(
+    avisos === 'granted'
+      ? tt('Ligado. Esta primeira verificação serve de referência: só te avisamos do que for novo a partir de agora.')
+      : tt('Ligado. Os avisos do browser estão desligados, por isso vês as novidades nesta página.'),
+    6500
+  );
 }
 
 
@@ -259,7 +294,7 @@ function desativarMonitorizacao() {
   guardarMonitorizacao();
   renderMonitorizacao();
 
-  mostrarToast('Monitorização desligada. Podes voltar a ativá-la quando quiseres.');
+  mostrarToast(tt('Desligado. Podes voltar a ligar quando quiseres.'));
 }
 
 function renderMonitorizacao() {
@@ -268,42 +303,72 @@ function renderMonitorizacao() {
 
   if (!estadoEl || !novasEl) return;
 
+  const ativa = Boolean(monitorizacao.ativa);
+
   document.querySelectorAll('input[name="monitor-frequencia"]').forEach((input) => {
     input.checked = input.value === monitorizacao.frequencia;
   });
 
-  const ultima = monitorizacao.verificadaEm
-    ? `Última verificação: ${formatarData(monitorizacao.verificadaEm)}`
-    : 'Ainda não foi verificado.';
+  // O estado, à vista: Ligado ou Desligado
+  const pill = document.getElementById('monitorizacao-pill');
+  if (pill) {
+    pill.className = `mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${ativa ? 'bg-lime/10 text-lime' : 'bg-slate-800 text-slate-300'}`;
+    pill.innerHTML = `<span class="h-1.5 w-1.5 rounded-full ${ativa ? 'bg-lime' : 'bg-slate-500'}"></span>${ativa ? tt('Ligado') : tt('Desligado')}`;
+  }
 
-  estadoEl.textContent = monitorizacao.ativa
-    ? `Ativa · ${monitorizacao.frequencia}. ${ultima}`
-    : 'Desligada.';
+  const ajuda = document.getElementById('monitorizacao-ajuda');
+  if (ajuda) ajuda.textContent = tt('O Veto só verifica quando abres a app, no máximo {0}.', [limiteDaFrequencia()]);
+
+  const ultima = monitorizacao.verificadaEm
+    ? tt('Última verificação: {0}.', [formatarData(monitorizacao.verificadaEm)])
+    : '';
+  const proxima = ativa && monitorizacao.verificadaEm
+    ? tt('Próxima: a partir de {0}.', [formatarData(proximaVerificacao())])
+    : '';
+
+  estadoEl.textContent = ativa
+    ? [tt('Ligado: verifica {0}, quando abres a app.', [textoDaFrequencia()]), ultima, proxima].filter(Boolean).join(' ')
+    : (temPlus()
+      ? tt('Desligado. Liga para receberes avisos de empresas e notícias novas.')
+      : tt('Desligado. Esta função faz parte do Veto+.'));
 
   const toggle = document.getElementById('monitorizacao-toggle');
 
-  toggle.textContent = monitorizacao.ativa
-    ? 'Desligar monitorização'
-    : 'Ativar monitorização';
+  toggle.textContent = ativa
+    ? tt('Desligar')
+    : (temPlus() ? tt('Ligar novidades') : tt('Ligar novidades (Veto+)'));
 
-  toggle.dataset.action = monitorizacao.ativa
+  toggle.className = ativa
+    ? 'rounded-xl border border-slate-700 px-4 py-3 text-xs font-bold text-rose-200'
+    : 'rounded-xl bg-lime px-4 py-3 text-xs font-bold text-ink';
+
+  toggle.dataset.action = ativa
     ? 'desativar-monitorizacao'
     : 'ativar-monitorizacao';
 
-  toggle.setAttribute('aria-pressed', String(monitorizacao.ativa));
+  toggle.setAttribute('aria-pressed', String(ativa));
+
+  // «Verificar agora» só faz sentido com as novidades ligadas
+  document.getElementById('monitorizacao-verificar')?.classList.toggle('hidden', !ativa);
+
+  // Desligado, não há novidades para mostrar
+  if (!ativa) {
+    novasEl.innerHTML = '';
+    return;
+  }
 
   const itens = [
     ...monitorizacao.novasEmpresas.map((empresa) =>
-      `<li class="rounded-xl border border-lime/30 bg-lime/10 px-3 py-2 text-xs"><strong>${esc(empresa.name)}</strong> é uma empresa nova desde a última verificação.</li>`
+      `<li class="rounded-xl border border-lime/30 bg-lime/10 px-3 py-2 text-xs"><strong>${esc(empresa.name)}</strong> ${tt('é uma empresa nova na tua análise.')}</li>`
     ),
     ...monitorizacao.novasNoticias.map((noticia) =>
-      `<li class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs"><strong>${esc(noticia.empresa)}</strong>: ${esc(noticia.titulo)}</li>`
+      `<li class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs"><strong>${esc(noticia.empresa)}</strong>: ${esc(tt(noticia.titulo))}</li>`
     )
   ];
 
   novasEl.innerHTML = itens.length
-    ? `<ul class="flex flex-col gap-2">${itens.join('')}</ul>`
-    : '<p class="text-xs text-mist">Não há empresas ou notícias novas.</p>';
+    ? `<p class="text-xs font-semibold text-slate-200">${tt('Novo desde a última verificação:')}</p><ul class="flex flex-col gap-2">${itens.join('')}</ul>`
+    : `<p class="text-xs text-mist">${tt('Nada de novo desde a última verificação.')}</p>`;
 }
 
 function plusComStripe() {
@@ -322,6 +387,39 @@ function limiteDeContas() {
   return temPlus() ? PLUS.MAX_CONTAS : 1;
 }
 
+// Entre várias linhas da subscrição, a que está ativa e acaba mais tarde
+function escolherSubscricao(linhas) {
+  const lista = Array.isArray(linhas) ? linhas : (linhas ? [linhas] : []);
+  const valida = (linha) => ['active', 'trialing'].includes(linha.status)
+    && (!linha.current_period_end || new Date(linha.current_period_end).getTime() > Date.now());
+  return lista
+    .filter(valida)
+    .sort((a, b) => new Date(b.current_period_end || 0).getTime() - new Date(a.current_period_end || 0).getTime())[0] || null;
+}
+
+// O único sítio onde a app fica a saber se há sessão (arranque, login, saída, renovação).
+// Garante que as páginas mostram os dados da conta certa e desenha tudo outra vez quando algo muda.
+function aplicarSessao(session) {
+  const estavaAutenticado = autenticado();
+  const donoAntes = donoDaSessao()?.email || '';
+  const jaSabia = sessaoConhecida;
+
+  supabaseSession = session?.user ? session : null;
+  sessaoConhecida = true;
+
+  if (autenticado()) garantirDonoDosDados();
+  else guardarDadosDaConta();
+
+  renderSessaoSupabase();
+
+  const mudou = !jaSabia || estavaAutenticado !== autenticado() || donoAntes !== (donoDaSessao()?.email || '');
+  if (mudou) {
+    renderTudo();
+    if (autenticado()) aoEntrarNaConta();
+  }
+  return mudou;
+}
+
 async function carregarPlus() {
   try {
     const guardado = JSON.parse(localStorage.getItem(PLUS_KEY) || 'null');
@@ -333,11 +431,16 @@ async function carregarPlus() {
 
   if (!supabaseClient) return;
 
-  const {
-    data: { session }
-  } = await supabaseClient.auth.getSession();
+  let session = null;
 
-  supabaseSession = session;
+  try {
+    const { data } = await supabaseClient.auth.getSession();
+    session = data?.session || null;
+  } catch (erro) {
+    console.error('Não foi possível ler a sessão:', erro);
+  }
+
+  aplicarSessao(session);
 
   if (!session) {
     plus = null;
@@ -346,34 +449,38 @@ async function carregarPlus() {
     return;
   }
 
-  const { data, error } = await supabaseClient
-    .from('subscriptions')
-    .select('plan,status,current_period_end,cancel_at_period_end')
-    .eq('user_id', session.user.id)
-    .maybeSingle();
+  const planoAntes = plus?.plano || '';
+  let linha = null;
 
-  if (error) throw error;
+  try {
+    const { data, error } = await supabaseClient
+      .from('subscriptions')
+      .select('plan,status,current_period_end,cancel_at_period_end')
+      .eq('user_id', session.user.id);
 
-  const ativo =
-    data &&
-    ['active', 'trialing'].includes(data.status) &&
-    (
-      !data.current_period_end ||
-      new Date(data.current_period_end).getTime() > Date.now()
-    );
+    if (error) throw error;
 
-  plus = ativo
+    linha = escolherSubscricao(data);
+  } catch (erro) {
+    // Sem saber da subscrição, fica o que já se sabia: o login e as páginas não dependem disto
+    console.error('Não foi possível carregar a subscrição Veto+:', erro);
+    renderSessaoSupabase();
+    return;
+  }
+
+  plus = linha
     ? {
-        plano: data.plan,
+        plano: linha.plan,
         origem: 'supabase',
-        ativadoEm: data.current_period_end,
-        currentPeriodEnd: data.current_period_end,
-        cancelAtPeriodEnd: Boolean(data.cancel_at_period_end)
+        ativadoEm: linha.current_period_end,
+        currentPeriodEnd: linha.current_period_end,
+        cancelAtPeriodEnd: Boolean(linha.cancel_at_period_end)
       }
     : null;
 
   guardarPlus();
   renderSessaoSupabase();
+  if ((plus?.plano || '') !== planoAntes) renderTudo();
 }
 
 function renderSessaoSupabase() {
@@ -464,12 +571,6 @@ function renderSessaoSupabase() {
       document.createTextNode(' →')
     );
   }
-
-  document.querySelectorAll('[data-nav]:not([data-nav="inicio"])').forEach((link) => {
-    link.classList.toggle('opacity-50', !supabaseSession);
-    link.classList.toggle('cursor-not-allowed', !supabaseSession);
-    link.setAttribute('aria-disabled', String(!supabaseSession));
-  });
 }
 
 function autenticado() {
@@ -621,6 +722,7 @@ async function submeterAuth(evento) {
       return;
     }
 
+    aplicarSessao(data.session); // a página já mostra a conta, mesmo antes do aviso do Supabase
     fecharAuthModal();
 
     if (modoAuth === 'registo' && plano !== 'gratis') {
@@ -666,11 +768,9 @@ async function sairSupabase() {
 
   if (error) throw error;
 
-  supabaseSession = null;
   plus = null;
-
   guardarPlus();
-  renderSessaoSupabase();
+  aplicarSessao(null); // garante-o mesmo que o aviso de saída não tenha chegado
   renderTudo();
 }
 
@@ -681,18 +781,25 @@ function iniciarSessaoSupabase() {
   }
 
   supabaseClient.auth.onAuthStateChange((event, session) => {
-    supabaseSession = session;
-
     if (event === 'SIGNED_OUT') {
       plus = null;
       guardarPlus();
-    } else if (session) {
-      carregarPlus().catch((error) => {
-        console.error(
-          'Não foi possível atualizar a subscrição:',
-          error
-        );
-      });
+    }
+
+    aplicarSessao(session);
+
+    if (session && event !== 'SIGNED_OUT') {
+      // Dentro do ouvinte não se espera por nada do Supabase: a subscrição atualiza-se logo a seguir
+      if (event !== 'INITIAL_SESSION') {
+        setTimeout(() => {
+          carregarPlus().catch((error) => {
+            console.error(
+              'Não foi possível atualizar a subscrição:',
+              error
+            );
+          });
+        }, 0);
+      }
 
       const params = new URLSearchParams(location.search);
       const plano = params.get('auth_plan');
@@ -716,8 +823,6 @@ function iniciarSessaoSupabase() {
         }
       }
     }
-
-    renderSessaoSupabase();
   });
 }
 

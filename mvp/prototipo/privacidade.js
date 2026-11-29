@@ -13,7 +13,7 @@ const privacyEnglish = `
         <li>From Gmail we only read the sender, subject, date and unsubscribe link. Never the body or attachments.</li>
         <li>Each Gmail authorisation is requested only when needed and cancelled as soon as that action ends.</li>
         <li>Veto only sends requests or moves emails to Trash when you ask it to, after showing you what it will do.</li>
-        <li>We only receive anonymous statistics if you accept them, and any feedback you choose to send.</li>
+        <li>We only receive anonymous statistics if you accept them.</li>
       </ul>
     </div>
 
@@ -38,6 +38,7 @@ const privacyEnglish = `
     <ul>
       <li>the list of companies found: name, domain, area, number of emails, dates and the service that sends emails on their behalf (for example, Mailchimp);</li>
       <li>the requests you prepare and the status of each one;</li>
+      <li>which companies and news you have already seen and the date of your last visit, to show you on Home what has changed since;</li>
       <li>when you moved a company’s emails to Trash, and how many;</li>
       <li>the address of the account analysed;</li>
       <li>the address of your Veto account, to know whose data this is.</li>
@@ -60,7 +61,6 @@ const privacyEnglish = `
       <li>when you cancel a subscription, open a news item, guide or FAQ question, or show interest in Veto+.</li>
     </ul>
     <p><strong>We never</strong> send your email address, company names, subjects or email content.</p>
-    <p>If you use the “Was Veto useful to you?” box, we send the rating and comment you write, even if you have not accepted statistics, because you decide to send them. Do not write personal data in the comment.</p>
     <p>These records are kept in a Google spreadsheet accessible only to the team and are deleted at the end of the 2026/27 academic year. You can stop participating at any time at the bottom of the Home page, on the <strong>“Anonymous statistics”</strong> line, by choosing <strong>“Turn off participation”</strong>; nothing else will be sent after that.</p>
 
     <h2>6. Requesting access to the test</h2>
@@ -72,7 +72,7 @@ const privacyEnglish = `
     <p>We do not sell data, use it for advertising or share it with anyone.</p>
 
     <h2>8. Your rights</h2>
-    <p>Gmail data and analysis results remain only on your device and you control them. Regarding the statistics and feedback we receive, you can ask us to access or delete them by writing to the email above. If you believe your rights have not been respected, you can complain to the <a href="https://www.cnpd.pt" target="_blank" rel="noopener noreferrer">Portuguese Data Protection Authority</a>.</p>
+    <p>Gmail data and analysis results remain only on your device and you control them. Regarding the statistics we receive, you can ask us to access or delete them by writing to the email above. If you believe your rights have not been respected, you can complain to the <a href="https://www.cnpd.pt" target="_blank" rel="noopener noreferrer">Portuguese Data Protection Authority</a>.</p>
 
     <h2>9. Changes</h2>
     <p>If we change how we process data, we will update this page and the date at the top.</p>`;

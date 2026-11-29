@@ -379,7 +379,7 @@ const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.25';
+const VERSAO_APP = '1.28';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -715,7 +715,6 @@ carregarPlus().catch((error) => {
   // Mesmo sem saber da subscrição, o Início não fica à espera da sessão para sempre
   sessaoConhecida = true;
   iniciarCheckoutPendente();
-  verificarMonitorizacaoAoAbrir();
   renderTudo();
 }).catch((error) => {
   console.error('Erro ao concluir o arranque:', error);
@@ -824,7 +823,8 @@ window.addEventListener('resize', () => {
   clearTimeout(esperaRedimensionar);
   esperaRedimensionar = setTimeout(() => {
     const largura = document.getElementById('dot-map')?.clientWidth;
-    if (vistaAtual() === 'resultados' && modoResultados === 'mapa' && redeDesenhada && largura && Math.abs(largura - redeDesenhada.larguraPx) > 8) renderMapa();
+    if (vistaAtual() === 'resultados' && modoResultados === 'mapa' && redeDesenhada && largura
+      && (Math.abs(largura - redeDesenhada.larguraPx) > 8 || Math.abs(window.innerHeight - redeDesenhada.alturaPx) > 8)) renderMapa();
   }, 200);
 });
 document.addEventListener('visibilitychange', () => {
@@ -1518,6 +1518,7 @@ function substituirEmpresas(novas, demoAtivo, email = '') {
   estado.analisadoEm = new Date().toISOString();
   estado.demo = demoAtivo;
   if (demoAtivo) estado.emailsAnalisados = 0;
+  registarAnaliseNova();
   guardarEstado();
   associarContaRemota(email).catch((error) => {
     console.error('Não foi possível associar a conta Gmail ao utilizador:', error);
@@ -1618,7 +1619,7 @@ function apagarDadosDaConta(email) {
   estado.emailsAnalisados = restantes.reduce((soma, outra) => soma + (outra.emailsAnalisados || 0), 0);
   estado.analisadoEm = restantes.map((outra) => outra.analisadoEm).filter(Boolean).sort().pop() || null;
 
-  // 3. Estado do ecrã e monitorização (Veto+) sem rasto da conta
+  // 3. Estado do ecrã e novidades sem rasto da conta
   renderResumo.novaAnalise = false;
   selecaoMapa = null;
   filtroSetor = 'todos';
@@ -2743,7 +2744,7 @@ function renderTudo() {
   renderPainel();
   renderEmpresas();
   renderPedidos();
-  renderMonitorizacao();
+  renderNovidades();
   renderNoticias();
   atualizarEstadoTema();
   if (vista === 'inicio') registarPlusVisto();
@@ -2865,7 +2866,7 @@ function renderResumo() {
   document.getElementById('intro-panel').classList.toggle('hidden', aEsperarPelaSessao || (analisado && !renderResumo.novaAnalise));
   document.getElementById('home-summary').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
   document.getElementById('next-steps').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
-  document.getElementById('feedback-panel').classList.toggle('hidden', !analisado);
+  document.getElementById('novidades-card').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
   document.getElementById('next-steps-requests').textContent = enviados ? `(${enviados})` : '';
 
   // Terceiros e fugas nas empresas encontradas (o mapa mostra-os ao tocar numa empresa)
@@ -3461,8 +3462,8 @@ function desenharRede(rede) {
   const caixa = document.getElementById('dot-map');
   const computador = window.matchMedia('(min-width: 1024px)').matches;
   const larguraPx = caixa?.clientWidth || 330;
-  const proporcaoMax = computador ? Math.min(1.2, Math.max(0.5, (window.innerHeight - 230) / larguraPx)) : 1.3;
-  const proporcaoMin = computador ? 0.45 : 0.8;
+  const proporcaoMax = computador ? Math.min(1.2, Math.max(0.3, (window.innerHeight - 230) / larguraPx)) : 1.3;
+  const proporcaoMin = computador ? 0.2 : 0.8;
   const pesoX = Math.min(1.05, Math.max(0.6, proporcaoMax * 0.85));
   const letra = computador ? 12 : REDE.LETRA;
 
@@ -3496,15 +3497,25 @@ function desenharRede(rede) {
   // 3. O desenho fica centrado em (0, 0), nem muito achatado nem muito comprido
   const limites = grupos.reduce((l, g) => ({
     x1: Math.min(l.x1, g.x - g.raio), x2: Math.max(l.x2, g.x + g.raio),
-    y1: Math.min(l.y1, g.y - g.raio - REDE.FOLGA), y2: Math.max(l.y2, g.y + g.raio)
+    y1: Math.min(l.y1, g.y - g.raio), y2: Math.max(l.y2, g.y + g.raio)
   }), { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity });
   const cx = (limites.x1 + limites.x2) / 2;
-  const cy = (limites.y1 + limites.y2) / 2;
   // Com poucas empresas, os pontos não crescem demasiado num ecrã grande
   let W = Math.max(220, larguraPx * (computador ? 0.3 : 0.6), limites.x2 - limites.x1 + 16);
-  let H = limites.y2 - limites.y1 + 16;
-  if (H < W * proporcaoMin) H = W * proporcaoMin;
-  if (H > W * proporcaoMax) W = H / proporcaoMax;
+  // Na vertical só sobra o espaço do nome da área (em cima) e uma folga pequena (em baixo), contados em píxeis do ecrã:
+  // assim o mapa ocupa só a altura de que precisa, com qualquer zoom do browser, e o texto à volta cabe no ecrã.
+  let H = 0;
+  let cy = 0;
+  for (let volta = 0; volta < 4; volta++) {
+    const unidade = W / larguraPx;
+    const cima = (letra + 10) * unidade;
+    const baixo = 8 * unidade;
+    cy = (limites.y1 - cima + limites.y2 + baixo) / 2;
+    H = limites.y2 - limites.y1 + cima + baixo;
+    if (H < W * proporcaoMin) H = W * proporcaoMin;
+    if (H <= W * proporcaoMax + 0.5) break;
+    W = H / proporcaoMax;
+  }
   // "u" converte píxeis em unidades do desenho: os nomes e as linhas ficam sempre
   // do mesmo tamanho no ecrã, com 5 ou 500 empresas, no telemóvel ou no computador
   const u = W / larguraPx;
@@ -3633,7 +3644,7 @@ function desenharRede(rede) {
     stroke="#19131b" stroke-width="${r1(3 * u)}" stroke-linejoin="round" paint-order="stroke"
     ${et.setor ? `pointer-events="auto" data-action="mapa-setor" data-sector="${et.setor}" class="cursor-pointer"` : 'pointer-events="none"'}>${esc(et.texto)}</text>`).join('');
 
-  redeDesenhada = { pos, raios, W, H, u, letra, larguraPx, etiquetas, zoomMax, zoomNomes, grupos: new Map(grupos.map((g) => [g.chave, g.raio])) };
+  redeDesenhada = { pos, raios, W, H, u, letra, larguraPx, alturaPx: window.innerHeight, etiquetas, zoomMax, zoomNomes, grupos: new Map(grupos.map((g) => [g.chave, g.raio])) };
 
   const gradiente = (id, cor) => `<radialGradient id="${id}"><stop offset="0" stop-color="${cor}" stop-opacity="0.45"/><stop offset="0.45" stop-color="${cor}" stop-opacity="0.14"/><stop offset="1" stop-color="${cor}" stop-opacity="0"/></radialGradient>`;
   const botao = (zoom, rotulo, conteudo) => `<button data-action="mapa-zoom" data-zoom="${zoom}" type="button" aria-label="${rotulo}" title="${rotulo}"
@@ -4312,8 +4323,6 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'saber-mais-teste': mostrarOQueEEnviado(); break;
     case 'alternar-estatisticas': if (estado.teste?.consentimento) sairDoTeste(); else entrarNoTeste(); break;
     case 'sair-teste': sairDoTeste(); break;
-    case 'nota': marcarNota(Number(alvo.dataset.value)); break;
-    case 'enviar-opiniao': enviarOpiniao(); break;
     case 'filtro-noticias': filtroNoticias = alvo.dataset.filter; renderNoticias(); break;
     case 'ver-casos':
       filtroNoticias = alvo.dataset.filter;
@@ -4367,9 +4376,6 @@ function tratarAcaoClique(alvo, action, dados) {
       break;
     }
     case 'ativar-avisos': ativarAvisosNoDispositivo(); break;
-    case 'ativar-monitorizacao': ativarMonitorizacao(); break;
-    case 'desativar-monitorizacao': desativarMonitorizacao(); break;
-    case 'verificar-monitorizacao': verificarMonitorizacao(true); break;
     default: break;
   }
 }
@@ -4492,7 +4498,7 @@ function apagarTodasAsReservas() {
 function esvaziarDadosDaConta() {
   CAMPOS_DA_CONTA.forEach((campo) => { delete estado[campo]; });
   Object.assign(estado, { empresas: [], pedidos: [], contas: [], contaSelecionada: 'todas', analisadoEm: null, demo: false });
-  monitorizacao = { ativa: false, verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
+  monitorizacao = { verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
   guardarMonitorizacao();
   // O que estava escolhido ou aberto era dos dados que saíram
   selecaoMapa = null;
@@ -4835,33 +4841,6 @@ function sairDoTeste() {
   guardarEstado();
   renderTeste();
   mostrarToast(tt('Estatísticas anónimas desligadas. Não enviamos mais nada.'));
-}
-
-function enviarOpiniao() {
-  const painel = document.getElementById('feedback-panel');
-  const nota = Number(painel.dataset.nota || 0);
-  const comentario = document.getElementById('feedback-text').value.trim().slice(0, 1000);
-  if (!nota && !comentario) {
-    mostrarToast(tt('Escolhe uma nota ou escreve um comentário.'));
-    return;
-  }
-  // A opinião é enviada porque a pessoa a escreveu e carregou em enviar, mesmo fora do teste.
-  porNaFila({ codigo: estado.teste?.codigo || 'sem-codigo', dispositivo: estado.teste?.dispositivo || '', evento: 'opiniao', detalhes: { nota, comentario, demo: estado.demo } });
-  document.getElementById('feedback-text').value = '';
-  painel.dataset.nota = '';
-  marcarNota(0);
-  document.getElementById('feedback-done').classList.remove('hidden');
-  mostrarToast(tt('Obrigado pela tua opinião!'));
-}
-
-function marcarNota(nota) {
-  document.getElementById('feedback-panel').dataset.nota = nota || '';
-  document.querySelectorAll('#feedback-stars [data-action="nota"]').forEach((botao) => {
-    const ativo = Number(botao.dataset.value) === nota;
-    botao.classList.toggle('bg-oliva', ativo);
-    botao.classList.toggle('text-ink', ativo);
-    botao.classList.toggle('border-oliva', ativo);
-  });
 }
 
 // Estado das estatísticas anónimas, na linha da secção de privacidade do Início

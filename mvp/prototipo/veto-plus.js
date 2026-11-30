@@ -1,3 +1,4 @@
+
 'use strict';
 
 window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.9' });

@@ -367,6 +367,8 @@ const GMAIL_READ_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 // completo e carregar em «Aceitar e enviar». O email da conta serve para confirmar que o pedido
 // sai da conta onde a empresa foi encontrada.
 const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+// Endereço de email simples (sem nomes, vírgulas nem cabeçalhos). Fica aqui em cima: o desenho inicial já o usa.
+const EMAIL_SEGURO = /^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[a-z]{2,}$/i;
 const EMAIL_SCOPE = 'https://www.googleapis.com/auth/userinfo.email';
 // Os emails mais recentes da caixa, sem spam, lixo, enviados nem rascunhos
 // (os enviados são teus, não de empresas).
@@ -381,7 +383,7 @@ const CUSTO_CONVERSA = 10; // unidades de quota do Gmail por threads.get (ver se
 let verificandoRespostas = false;
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.32';
+const VERSAO_APP = '1.33';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -566,6 +568,7 @@ let legendaAberta = true; // «Como ler o mapa» começa aberta; a pessoa pode f
 let rolarParaMapa = false; // depois de «ver no mapa» noutra página, leva a pessoa ao mapa
 let pedidoParaMostrar = null; // depois de «ver pedido» noutra página, leva a pessoa a esse pedido
 let lote = null; // pedir a uma ou a várias empresas: { passo: 'escolher' | 'rever' | 'enviar' | 'fim', right, selecionadas, envios, erro, onde, unica, conta }
+                 // ou cancelar várias subscrições: { modo: 'cancelar', passo, conta, selecionadas, itens, erro, onde }
 
 // Cores e medidas do mapa de exposição (a rede)
 const REDE = {
@@ -1074,7 +1077,8 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
   const porMinuto = Math.floor((GMAIL_QUOTA.UNIDADES * GMAIL_QUOTA.MARGEM) / GMAIL_QUOTA.CUSTO_GET);
   const minutos = Math.ceil(messages.length / porMinuto);
   if (minutos > 1) registo.feito('ritmo', tt('O Gmail deixa ler {0} por minuto: demora uns {1} min', [porMinuto, minutos]));
-  const cabecalhos = ['From', 'Subject', 'Date', 'List-Unsubscribe'].map((nome) => `metadataHeaders=${nome}`).join('&');
+  // List-Unsubscribe-Post diz se a empresa aceita o cancelamento num clique (RFC 8058)
+  const cabecalhos = ['From', 'Subject', 'Date', 'List-Unsubscribe', 'List-Unsubscribe-Post'].map((nome) => `metadataHeaders=${nome}`).join('&');
 
   // Cada email é juntado à empresa que o enviou logo que chega, para o registo mostrar as empresas a aparecer
   const porEmpresa = new Map();
@@ -1089,6 +1093,7 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
     const data = detalhe.internalDate ? new Date(Number(detalhe.internalDate)) : new Date(obter('Date'));
     const sinal = classificarEmail(assunto, Boolean(obter('List-Unsubscribe')));
     const cancelar = linkDeCancelamento(obter('List-Unsubscribe'));
+    const umClique = aceitaUmClique(cancelar, obter('List-Unsubscribe-Post'));
 
     if (!porEmpresa.has(dominioEmpresa)) {
       const conhecida = knownCompanies.get(dominioEmpresa);
@@ -1105,8 +1110,11 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
     if (sinal.kind !== 'unknown') atual.kinds.add(sinal.kind);
     if (!Number.isNaN(data.getTime()) && data.getTime() >= limiteUltimos30Dias) atual.recentCount += 1;
     if (!atual.senderName && remetente.name) atual.senderName = remetente.name;
-    // Prefere o link web ao email de cancelamento
-    if (cancelar && (!atual.unsubscribe || (/^mailto:/i.test(atual.unsubscribe) && /^https:/i.test(cancelar)))) atual.unsubscribe = cancelar;
+    // Fica o melhor link: num clique, depois o link web, depois o email de cancelamento
+    if (cancelar && valorDoCancelamento(cancelar, umClique) > valorDoCancelamento(atual.unsubscribe, atual.unsubscribeOneClick)) {
+      atual.unsubscribe = cancelar;
+      atual.unsubscribeOneClick = umClique;
+    }
     if (!Number.isNaN(data.getTime()) && (!atual.lastDate || data > new Date(atual.lastDate))) atual.lastDate = data.toISOString();
     if (!Number.isNaN(data.getTime()) && (!atual.firstDate || data < new Date(atual.firstDate))) atual.firstDate = data.toISOString();
     // A categoria da empresa é o sinal mais forte encontrado:
@@ -1194,6 +1202,17 @@ async function contarEmails(pesquisa, accessToken) {
 function linkDeCancelamento(valor) {
   const links = (valor.match(/<([^>]+)>/g) || []).map((item) => item.slice(1, -1).trim());
   return links.find((link) => /^https:\/\//i.test(link)) || links.find((link) => /^mailto:/i.test(link)) || '';
+}
+
+// RFC 8058: o cancelamento num clique só vale para um link https e com «List-Unsubscribe=One-Click» no List-Unsubscribe-Post
+function aceitaUmClique(link, post) {
+  return /^https:\/\//i.test(link || '') && /(^|[\s;])list-unsubscribe\s*=\s*one-click\b/i.test(post || '');
+}
+
+function valorDoCancelamento(link, umClique) {
+  if (!link) return 0;
+  if (umClique) return 3;
+  return /^https:\/\//i.test(link) ? 2 : 1;
 }
 
 // Lista os últimos GMAIL_MAX_EMAILS emails, página a página (o Gmail dá até 500 por página).
@@ -1460,10 +1479,11 @@ function criarEmpresaLocal(agregado) {
     totalRecebidos: agregado.totalRecebidos ?? agregado.count, enviados: agregado.enviados ?? 0
   };
   const unsubscribe = agregado.unsubscribe || '';
+  const unsubscribeOneClick = Boolean(unsubscribe && agregado.unsubscribeOneClick);
   if (knownCompanies.has(agregado.domain)) {
     const conhecida = knownCompanies.get(agregado.domain);
     return {
-      ...conhecida, id: agregado.domain, domains: agregado.domains ? [...agregado.domains] : [agregado.domain], kind: agregado.kind, evidence, unsubscribe, sectorEstimated: false,
+      ...conhecida, id: agregado.domain, domains: agregado.domains ? [...agregado.domains] : [agregado.domain], kind: agregado.kind, evidence, unsubscribe, unsubscribeOneClick, sectorEstimated: false,
       dpo_email: conhecida.dpo_email || contactoDeExemplo(agregado.domain), contactExample: true
     };
   }
@@ -1472,13 +1492,22 @@ function criarEmpresaLocal(agregado) {
   const name = agregado.senderName || nomeDominio;
   return {
     id: agregado.domain, name, domain: agregado.domain, domains: agregado.domains ? [...agregado.domains] : [agregado.domain], sector: estimarSetor(agregado.domain, name), sectorEstimated: true,
-    kind: agregado.kind, icon: (name[0] || '?').toUpperCase(), dpo_email: contactoDeExemplo(agregado.domain), contactExample: true, evidence, unsubscribe
+    kind: agregado.kind, icon: (name[0] || '?').toUpperCase(), dpo_email: contactoDeExemplo(agregado.domain), contactExample: true, evidence, unsubscribe, unsubscribeOneClick
   };
 }
 
 // Contacto de exemplo para o protótipo: o endereço de privacidade mais comum.
 function contactoDeExemplo(dominio) {
   return `privacy@${dominio}`;
+}
+
+// A mesma empresa em duas contas: mostra a subscrição que ainda está por cancelar (cada conta tem a sua)
+function subscricaoJunta(a, b) {
+  const campos = (empresa) => ({ unsubscribe: empresa.unsubscribe || '', unsubscribeOneClick: Boolean(empresa.unsubscribeOneClick), unsubscribedAt: empresa.unsubscribedAt || null, unsubscribeVia: empresa.unsubscribeVia || null });
+  const porCancelar = (empresa) => empresa.unsubscribe && !empresa.unsubscribedAt;
+  if (porCancelar(a)) return campos(a);
+  if (porCancelar(b)) return campos(b);
+  return a.unsubscribe ? campos(a) : campos(b);
 }
 
 function juntarEmpresasDasContas(contas) {
@@ -1499,7 +1528,7 @@ function juntarEmpresasDasContas(contas) {
       firstDate: !anterior.evidence.firstDate || (empresa.evidence.firstDate && empresa.evidence.firstDate < anterior.evidence.firstDate) ? empresa.evidence.firstDate : anterior.evidence.firstDate,
       lastDate: !anterior.evidence.lastDate || (empresa.evidence.lastDate && empresa.evidence.lastDate > anterior.evidence.lastDate) ? empresa.evidence.lastDate : anterior.evidence.lastDate
     } : anterior.evidence || empresa.evidence;
-    porId.set(empresa.id, { ...anterior, evidence, unsubscribe: anterior.unsubscribe || empresa.unsubscribe });
+    porId.set(empresa.id, { ...anterior, evidence, ...subscricaoJunta(anterior, empresa) });
   });
   return [...porId.values()];
 }
@@ -1729,7 +1758,6 @@ function contactoEstimado(empresa) {
   return Boolean(empresa?.contactExample && !empresa?.contactUser);
 }
 
-const EMAIL_SEGURO = /^[^\s@<>,;:"()[\]\\]+@[^\s@<>,;:"()[\]\\]+\.[a-z]{2,}$/i;
 function enderecoValido(email) {
   return EMAIL_SEGURO.test(String(email || '').trim());
 }
@@ -1824,6 +1852,10 @@ function renderLote() {
   if (!lote) return;
   const painel = document.getElementById('lote-painel');
   const pecas = pecasDoLote();
+  if (lote.modo === 'cancelar') {
+    painel.innerHTML = renderCancelamentos(pecas);
+    return;
+  }
   if (lote.passo === 'escolher') painel.innerHTML = loteEscolher(pecas, painel);
   else if (lote.passo === 'rever') painel.innerHTML = loteRever(pecas);
   else if (lote.passo === 'enviar') painel.innerHTML = loteEnviar(pecas);
@@ -2001,7 +2033,7 @@ function loteRever({ topo, rodape, botao, erro, contar }) {
 
 // Estado dos botões do passo 2 (sem redesenhar, para não perder o cursor no campo do email)
 function atualizarEstadoDoLote() {
-  if (!lote || lote.passo !== 'rever') return;
+  if (!lote || lote.modo === 'cancelar' || lote.passo !== 'rever') return;
   const painel = document.getElementById('lote-painel');
   const faltaConfirmar = lote.envios.some(estimadoNoLote) && !lote.confirmado;
   const semEndereco = lote.envios.some((envio) => !String(envio.email || '').trim());
@@ -2253,6 +2285,10 @@ function criarPedidoEnviado(empresa, right, email, extra = {}, app = 'veto_lote'
 
 function tratarCliqueLote(acao, alvo) {
   if (!lote) return;
+  if (lote.modo === 'cancelar') {
+    tratarCliqueCancelamento(acao, alvo);
+    return;
+  }
   switch (acao) {
     case 'lote-fechar': fecharLote(); break;
     case 'lote-plus': fecharLote(); abrirPlus('limite_pedidos'); break;
@@ -2981,8 +3017,11 @@ function renderPainel() {
 
   // O envio a várias empresas só faz sentido com duas ou mais
   document.getElementById('res-lote').classList.toggle('hidden', modoResultados !== 'lista' || lista.length < 2);
-  document.getElementById('res-lote').innerHTML = lista.length >= 2
-    ? `<button data-action="lote" data-onde="resultados" type="button" class="text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${tt('Pedir o mesmo a várias empresas de uma vez')}</button>` : '';
+  const porCancelar = subscricoesPorCancelar(contaDoLote()).length;
+  document.getElementById('res-lote').innerHTML = lista.length >= 2 ? `<div class="flex flex-wrap justify-center gap-x-5 gap-y-2">
+    <button data-action="lote" data-onde="resultados" type="button" class="text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${tt('Pedir o mesmo a várias empresas de uma vez')}</button>
+    ${porCancelar >= 2 ? `<button data-action="cancelar-varias" data-onde="resultados" type="button" class="text-xs font-semibold text-slate-300 underline decoration-slate-600 underline-offset-4">${temPlus() ? tt('Cancelar várias subscrições de uma vez') : tt('Cancelar várias subscrições de uma vez (Veto+)')}</button>` : ''}
+  </div>` : '';
   if (modoResultados === 'mapa' && vistaAtual() === 'resultados') renderMapa();
 }
 
@@ -3183,11 +3222,13 @@ function irParaMapa(empresaId) {
 function cancelarSubscricao(empresaId) {
   const empresa = obterEmpresa(empresaId);
   if (!empresa?.unsubscribe) return;
+  const varias = subscricoesPorCancelar(contaProvavel(empresa.id) || contaDoLote()).length >= 2;
   abrirFolha({
     titulo: tt('Cancelar a subscrição da {0}?', [empresa.name]),
     texto: tt('Deixas de receber os emails de marketing, mas a {0} continua a guardar os teus dados. Para os apagar, faz um pedido de apagamento no mapa de exposição.', [empresa.name]),
     opcoes: [
       { label: tt('Cancelar subscrição'), estilo: 'primary', acao: () => abrirCancelamento(empresa) },
+      ...(varias ? [{ label: temPlus() ? tt('Cancelar várias de uma vez') : tt('Cancelar várias de uma vez (Veto+)'), estilo: 'secondary', acao: () => abrirCancelamentos('empresa') }] : []),
       { label: tt('Gerir os meus dados no mapa'), estilo: 'secondary', acao: () => irParaMapa(empresa.id) },
       { label: tt('Agora não'), estilo: 'ghost', acao: () => {} }
     ]
@@ -3207,8 +3248,7 @@ function abrirCancelamento(empresa) {
   } else if (link === 'exemplo') {
     mostrarToast(tt('No exemplo não abrimos nenhum link de cancelamento.'));
   }
-  empresa.unsubscribedAt = new Date().toISOString();
-  guardarEstado();
+  marcarCancelada(empresa.id, contaProvavel(empresa.id), link === 'exemplo' ? 'exemplo' : porEmail ? 'email_manual' : 'pagina');
   renderTudo();
   registarEvento('subscricao_cancelada', { area: empresa.sector, demo: estado.demo });
   if (porEmail) return; // a escolha da app de email já está no ecrã
@@ -3220,6 +3260,425 @@ function abrirCancelamento(empresa) {
       { label: tt('Agora não'), estilo: 'ghost', acao: () => {} }
     ]
   });
+}
+
+// A subscrição de uma empresa foi cancelada (e como): fica na empresa, em cada conta onde ela aparece.
+// "conta" vazia: em todas as contas.
+function marcarCancelada(empresaId, conta, via) {
+  const agora = new Date().toISOString();
+  const aplicar = (empresa) => {
+    if (!empresa || empresa.id !== empresaId) return;
+    empresa.unsubscribedAt = agora;
+    empresa.unsubscribeVia = via;
+  };
+  estado.empresas.forEach(aplicar);
+  contasAtivas()
+    .filter((item) => !conta || !item.email || String(item.email).toLowerCase() === conta.toLowerCase())
+    .forEach((item) => (item.empresas || []).forEach(aplicar));
+  guardarEstado();
+}
+
+/* ==========================================================================
+   Cancelar várias subscrições de uma vez (Veto+)
+   - A pessoa escolhe as empresas que lhe enviam marketing e confirma uma só vez.
+   - Só se usam os links https: e mailto: do cabeçalho List-Unsubscribe, guardados na análise.
+   - Num clique (RFC 8058, quando o email trazia «List-Unsubscribe-Post: List-Unsubscribe=One-Click»):
+     o browser envia «List-Unsubscribe=One-Click» por POST para esse link https, sem cookies nem
+     referrer. A resposta vem de outro site e o browser não a deixa ler: o resultado é «pedido enviado».
+   - Por email (mailto:): depois da revisão, o Veto envia o email de cancelamento pelo Gmail da conta
+     que recebe o marketing, com a mesma autorização de envio dos pedidos (cancelada logo a seguir).
+   - Link https sem clique único: o browser só abre um separador por clique, por isso no fim a pessoa
+     abre a página de cada uma.
+   Cancelar não apaga os dados: o ecrã diz isso e, no fim, oferece o pedido de apagamento.
+   Usa a janela de «Pedir a várias empresas» (#lote), com lote.modo = 'cancelar'.
+   ========================================================================== */
+const CANCELAR_ESPERA_MS = 15000;
+
+function recebidosDe(empresa) {
+  return empresa?.evidence?.totalRecebidos ?? empresa?.evidence?.count ?? 0;
+}
+
+// mailto:endereco?subject=...&body=... (RFC 6068). Fica só o primeiro endereço válido e o assunto numa linha.
+function destinoDoMailto(link) {
+  const texto = String(link || '');
+  if (!/^mailto:/i.test(texto)) return null;
+  const [enderecos, consulta = ''] = texto.slice(7).split('?');
+  const decodificar = (valor) => {
+    try { return decodeURIComponent(valor); } catch (erro) { return ''; }
+  };
+  const para = enderecos.split(',').map((valor) => decodificar(valor).trim()).find(enderecoValido);
+  if (!para) return null;
+  const campos = {};
+  consulta.split('&').forEach((par) => {
+    const [chave, ...resto] = par.split('=');
+    const nome = decodificar(chave || '').toLowerCase();
+    if (nome && !(nome in campos)) campos[nome] = decodificar(resto.join('='));
+  });
+  const assunto = String(campos.subject || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 200) || 'Unsubscribe';
+  const corpo = String(campos.body || '').slice(0, 2000).trim() || 'Unsubscribe';
+  return { para, assunto, corpo };
+}
+
+function metodoDeCancelamento(empresa) {
+  const link = String(empresa?.unsubscribe || '');
+  if (link === 'exemplo') return 'exemplo';
+  if (/^https:\/\//i.test(link)) return empresa.unsubscribeOneClick ? 'um_clique' : 'pagina';
+  if (destinoDoMailto(link)) return 'email';
+  return '';
+}
+
+function rotuloDoMetodo(metodo) {
+  return {
+    um_clique: tt('Num clique'),
+    email: tt('Por email'),
+    pagina: tt('Na página da empresa'),
+    exemplo: tt('Exemplo')
+  }[metodo] || '';
+}
+
+function explicacaoDoMetodo(metodo) {
+  return {
+    um_clique: tt('O teu browser envia o pedido de cancelamento para o endereço que a empresa pôs nos emails (norma RFC 8058). Não sai nenhum email do teu Gmail.'),
+    email: tt('O Veto envia, pelo teu Gmail, o email de cancelamento que a empresa indica nos emails: um a cada empresa.'),
+    pagina: tt('Estas empresas só aceitam o cancelamento na página delas. No fim, abres a página de cada uma: o browser só deixa abrir uma de cada vez.'),
+    exemplo: tt('Dados de exemplo: nada é enviado.')
+  }[metodo] || '';
+}
+
+// As empresas da conta com um link de cancelamento por usar (as que mandam mais emails primeiro)
+function subscricoesPorCancelar(conta = '') {
+  const contas = contasAtivas();
+  const escolhidas = conta ? contas.filter((item) => String(item.email || '').toLowerCase() === conta.toLowerCase()) : contas;
+  const empresas = escolhidas.length ? escolhidas.flatMap((item) => item.empresas || []) : estado.empresas;
+  const descartadas = new Set(estado.empresas.filter((empresa) => empresa.dismissed).map((empresa) => empresa.id));
+  const vistas = new Set();
+  return empresas
+    .filter((empresa) => !empresa.dismissed && !descartadas.has(empresa.id) && !empresa.unsubscribedAt && metodoDeCancelamento(empresa))
+    .filter((empresa) => (vistas.has(empresa.id) ? false : Boolean(vistas.add(empresa.id))))
+    .sort((a, b) => recebidosDe(b) - recebidosDe(a) || a.name.localeCompare(b.name));
+}
+
+function abrirCancelamentos(onde = 'resultados') {
+  if (!temPlus()) {
+    abrirPlus('cancelar_varias');
+    return;
+  }
+  lote = { modo: 'cancelar', passo: 'escolher', onde, conta: contaDoLote(), selecionadas: new Set(), itens: [], erro: '' };
+  registarEvento('cancelamentos_abertos', { onde });
+  mostrarLote();
+}
+
+function avisoDosDados(texto) {
+  return `<p class="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-xs leading-5 text-amber-100">${texto}</p>`;
+}
+
+function renderCancelamentos(pecas) {
+  if (lote.passo === 'escolher') return cancelarEscolher(pecas);
+  if (lote.passo === 'rever') return cancelarRever(pecas);
+  if (lote.passo === 'enviar') return cancelarEnviar(pecas);
+  return cancelarFim(pecas);
+}
+
+// Passo 1: que empresas
+function cancelarEscolher({ topo, rodape, botao, erro, contar }) {
+  const contas = contasAtivas().filter((item) => item.email);
+  const precisaConta = !lote.conta && contas.length > 1;
+  const todas = precisaConta ? [] : subscricoesPorCancelar(lote.conta);
+  lote.selecionadas.forEach((id) => { if (!todas.some((empresa) => empresa.id === id)) lote.selecionadas.delete(id); });
+  const n = lote.selecionadas.size;
+  const linha = (empresa) => {
+    const recebidos = recebidosDe(empresa);
+    return `<label class="flex cursor-pointer items-center gap-3 border-b border-slate-800 py-3 last:border-b-0">
+      <input type="checkbox" data-lote-empresa="${esc(empresa.id)}" class="h-4 w-4 shrink-0 accent-lime"${lote.selecionadas.has(empresa.id) ? ' checked' : ''}>
+      <span class="min-w-0 flex-1">
+        <span class="block truncate text-sm font-semibold">${esc(empresa.name)}</span>
+        <span class="block truncate text-xs text-mist">≈ ${recebidos} ${plural(recebidos, tt('email'), tt('emails'))} · ${rotuloDoMetodo(metodoDeCancelamento(empresa))}</span>
+      </span>
+    </label>`;
+  };
+  const escolherConta = precisaConta ? `
+    <div class="mt-4">
+      <p class="text-xs font-semibold text-slate-300">${tt('De que conta?')}</p>
+      <div class="mt-2 flex flex-wrap gap-2">
+        ${contas.map((item) => `<button data-action="lote-conta" data-account="${esc(item.email)}" type="button" class="rounded-lg border border-slate-700 px-3 py-2 text-xs font-semibold text-slate-200">${esc(item.email)}</button>`).join('')}
+      </div>
+      <p class="mt-2 text-xs leading-5 text-mist">${tt('Cada subscrição está ligada ao endereço que recebe os emails, por isso cancela-se uma conta de cada vez.')}</p>
+    </div>` : '';
+  const lista = precisaConta ? '' : todas.length ? `
+    <div class="mt-4 flex items-center justify-between gap-3">
+      <p class="text-xs text-mist">${contar(todas.length, tt('empresa com link de cancelamento'), tt('empresas com link de cancelamento'))}</p>
+      <button data-action="lote-todas" type="button" class="text-xs font-semibold text-lime">${n === todas.length ? tt('Desmarcar todas') : tt('Selecionar todas')}</button>
+    </div>
+    <div class="mt-2 rounded-xl border border-slate-800 px-3">${todas.map(linha).join('')}</div>`
+    : `<p class="mt-4 rounded-xl border border-slate-800 px-3 py-3 text-sm leading-5 text-mist">${tt('Não há subscrições por cancelar nesta conta. As que já cancelaste não aparecem aqui.')}</p>`;
+  return `
+    ${topo(tt('Cancelar várias subscrições'), lote.conta
+      ? tt('Escolhe as empresas que enviam marketing para {0}. Antes de cancelar, vês como vai ser cancelada cada uma.', [esc(lote.conta)])
+      : tt('Escolhe as empresas que te enviam marketing. Antes de cancelar, vês como vai ser cancelada cada uma.'))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+      ${erro}
+      ${escolherConta}
+      ${lista}
+      ${avisoDosDados(tt('Cancelar a subscrição só pára o marketing. A empresa continua a guardar os teus dados: no fim, podes pedir-lhe que os apague.'))}
+    </div>
+    ${rodape(`${botao('lote-fechar', tt('Fechar'), 'ghost')}${botao('lote-rever', n ? tt('Rever {0}', [contar(n, tt('cancelamento'), tt('cancelamentos'))]) : tt('Rever'), 'primary', n ? '' : 'disabled')}`)}`;
+}
+
+function itensDoCancelamento(ids) {
+  const porId = new Map(subscricoesPorCancelar(lote.conta).map((empresa) => [empresa.id, empresa]));
+  return ids.map((id) => porId.get(id)).filter(Boolean).map((empresa) => {
+    const metodo = metodoDeCancelamento(empresa);
+    return { id: empresa.id, nome: empresa.name, link: empresa.unsubscribe, metodo, email: metodo === 'email' ? destinoDoMailto(empresa.unsubscribe) : null, estado: 'espera', motivo: '' };
+  });
+}
+
+// Passo 2: cada empresa e como vai ser cancelada. Nada sai antes de aceitar.
+function cancelarRever({ topo, rodape, botao, erro, contar }) {
+  const grupos = ['um_clique', 'email', 'exemplo', 'pagina']
+    .map((metodo) => ({ metodo, itens: lote.itens.filter((item) => item.metodo === metodo) }))
+    .filter((grupo) => grupo.itens.length);
+  const automaticos = lote.itens.filter((item) => item.metodo !== 'pagina').length;
+  const comEmail = lote.itens.some((item) => item.metodo === 'email');
+  const bloco = ({ metodo, itens }) => `
+    <section class="mt-4 rounded-2xl border border-slate-800 bg-ink/50 p-4">
+      <h3 class="text-sm font-semibold">${rotuloDoMetodo(metodo)} · ${itens.length}</h3>
+      <p class="mt-1 text-xs leading-5 text-mist">${explicacaoDoMetodo(metodo)}</p>
+      <ul class="mt-2">
+        ${itens.map((item) => `<li class="flex items-baseline justify-between gap-3 py-1"><span class="truncate text-sm font-semibold">${esc(item.nome)}</span>${item.email ? `<span class="truncate text-xs text-mist">${tt('para')} ${esc(item.email.para)}</span>` : ''}</li>`).join('')}
+      </ul>
+    </section>`;
+  const nAuto = contar(automaticos, tt('subscrição'), tt('subscrições'));
+  return `
+    ${topo(tt('Confirma os cancelamentos'), automaticos
+      ? tt('Depois de aceitares, o Veto cancela {0} sem mais perguntas.', [nAuto])
+      : tt('Estas empresas não aceitam o cancelamento automático. No passo seguinte, abres a página de cada uma.'))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+      ${erro}
+      ${grupos.map(bloco).join('')}
+      ${comEmail ? `<p class="mt-4 flex gap-2.5 rounded-xl bg-ink/70 px-3 py-2.5 text-xs leading-5 text-slate-300"><span class="mt-0.5 text-lime">${icone('cadeado', 'h-4 w-4')}</span><span>${lote.conta
+        ? tt('O Google vai pedir-te autorização para enviar emails em teu nome, a partir de {0}. O Veto usa-a só para estes emails de cancelamento e cancela-a logo a seguir. As cópias ficam na tua pasta Enviados.', [esc(lote.conta)])
+        : tt('O Google vai pedir-te autorização para enviar emails em teu nome. O Veto usa-a só para estes emails de cancelamento e cancela-a logo a seguir. As cópias ficam na tua pasta Enviados.')}</span></p>` : ''}
+      ${avisoDosDados(tt('Cancelar não apaga os teus dados: estas empresas continuam a guardá-los. No fim, podes pedir-lhes que os apaguem.'))}
+    </div>
+    ${rodape(`${botao('lote-voltar', tt('Voltar'), 'ghost')}${botao('lote-enviar', automaticos ? tt('Aceitar e cancelar {0}', [nAuto]) : tt('Continuar'), 'primary')}`)}`;
+}
+
+function seloDoCancelamento(item) {
+  const certo = (texto) => `<span class="flex shrink-0 items-center gap-1 text-xs font-semibold text-lime"><svg viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>${texto}</span>`;
+  const acao = (nome, texto) => `<button data-action="${nome}" data-id="${esc(item.id)}" type="button" class="shrink-0 rounded-lg bg-white px-3 py-1.5 text-[11px] font-bold text-ink">${texto}</button>`;
+  if (item.estado === 'espera') return `<span class="shrink-0 text-xs text-slate-500">${tt('Na fila')}</span>`;
+  if (item.estado === 'a_enviar') return `<span class="shrink-0 text-xs font-semibold text-slate-200"><span class="animate-pulse">${tt('A cancelar')}</span></span>`;
+  if (item.estado === 'abrir') return acao('lote-abrir-pagina', tt('Abrir página'));
+  if (item.estado === 'aberta') return certo(tt('Página aberta'));
+  if (item.estado === 'falhou') {
+    if (/^https:\/\//i.test(item.link)) return acao('lote-abrir-pagina', tt('Abrir página'));
+    if (item.email) return acao('lote-abrir-email', tt('Abrir no meu email'));
+    return `<span class="shrink-0 text-xs font-semibold text-rose-200">${tt('Não cancelada')}</span>`;
+  }
+  if (item.metodo === 'email') return certo(tt('Email enviado'));
+  if (item.metodo === 'exemplo') return certo(tt('Exemplo: nada enviado'));
+  if (item.metodo === 'email_manual') return certo(tt('Aberto no teu email'));
+  return certo(tt('Pedido enviado'));
+}
+
+function listaDeCancelamentos() {
+  return `<ul class="mt-4 rounded-xl border border-slate-800 px-3" aria-live="polite">
+    ${lote.itens.map((item) => `<li class="border-b border-slate-800 py-2.5 last:border-b-0">
+      <div class="flex items-center justify-between gap-3"><span class="min-w-0 truncate text-sm font-semibold">${esc(item.nome)}</span>${seloDoCancelamento(item)}</div>
+      ${item.motivo ? `<p class="mt-1 text-xs leading-4 text-rose-100/80">${esc(tt('Não foi cancelada: {0}.', [item.motivo]))}</p>` : ''}
+    </li>`).join('')}
+  </ul>`;
+}
+
+// Passo 3: a cancelar, uma linha por empresa
+function cancelarEnviar({ topo }) {
+  const feitos = lote.itens.filter((item) => !['espera', 'a_enviar'].includes(item.estado)).length;
+  return `
+    ${topo(tt('A cancelar as subscrições'), tt('{0} de {1}. Não feches esta página até terminar.', [feitos, lote.itens.length]))}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-6 lg:px-7">${listaDeCancelamentos()}</div>`;
+}
+
+// Passo 4: o resultado de cada empresa e o pedido de apagamento
+function cancelarFim({ topo, rodape, botao, contar }) {
+  const total = lote.itens.length;
+  const feitos = lote.itens.filter((item) => ['feito', 'aberta'].includes(item.estado)).length;
+  const porAbrir = lote.itens.filter((item) => item.estado === 'abrir').length;
+  const falhados = lote.itens.filter((item) => item.estado === 'falhou').length;
+  const umClique = lote.itens.some((item) => item.metodo === 'um_clique' && item.estado === 'feito');
+  const titulo = feitos === total ? contar(feitos, tt('subscrição cancelada'), tt('subscrições canceladas')) : tt('{0} de {1} subscrições canceladas', [feitos, total]);
+  const texto = porAbrir
+    ? tt('Falta abrires a página de cancelamento de {0}: carrega em «Abrir página» em cada uma.', [contar(porAbrir, tt('empresa'), tt('empresas'))])
+    : falhados
+      ? tt('Algumas não foram canceladas. Podes cancelá-las tu, na página ou no teu email.')
+      : tt('As empresas podem demorar alguns dias a deixar de enviar emails.');
+  return `
+    ${topo(titulo, texto)}
+    <div class="min-h-0 flex-1 overflow-y-auto px-5 pb-5 lg:px-7">
+      ${listaDeCancelamentos()}
+      ${umClique ? `<p class="mt-3 text-xs leading-5 text-mist">${tt('Nos cancelamentos num clique, o serviço da empresa não confirma o resultado ao Veto. Se os emails continuarem daqui a uns dias, cancela na página da empresa.')}</p>` : ''}
+      <div class="mt-4 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-3 text-xs leading-5 text-amber-100">
+        <p><span class="font-semibold">${tt('Os teus dados continuam lá.')}</span> ${tt('Cancelar a subscrição não apaga nada. Podes pedir a estas empresas que apaguem os teus dados, com um pedido de apagamento ao abrigo do RGPD.')}</p>
+        <button data-action="lote-apagamento" type="button" class="mt-2.5 rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink">${tt('Pedir apagamento a {0}', [contar(total, tt('empresa'), tt('empresas'))])}</button>
+      </div>
+    </div>
+    ${rodape(`${falhados ? botao('lote-repetir', tt('Tentar de novo o que falhou'), 'ghost') : ''}${botao('lote-fechar', tt('Fechar'), 'primary')}`)}`;
+}
+
+// Chamado no clique em «Aceitar e cancelar»: o Google só abre a janela de autorização num clique
+function aceitarCancelamentos() {
+  if (!lote || lote.modo !== 'cancelar' || lote.passo !== 'rever') return;
+  lote.erro = '';
+  const atual = lote;
+  if (!atual.itens.some((item) => item.metodo === 'email')) {
+    executarCancelamentos('', atual);
+    return;
+  }
+  autorizarGmail([GMAIL_SEND_SCOPE, EMAIL_SCOPE], atual.conta, (token) => executarCancelamentos(token, atual), (mensagem) => {
+    if (lote !== atual) return;
+    atual.erro = `${mensagem} ${tt('Nenhuma subscrição foi cancelada.')}`;
+    registarEvento('cancelamentos_interrompidos', { motivo: 'autorizacao' });
+    renderLote();
+  });
+}
+
+// RFC 8058: POST com «List-Unsubscribe=One-Click» para o link https do email, sem cookies nem referrer.
+// O pedido vai para outro site (modo no-cors): o browser envia-o mas não deixa ler a resposta.
+async function pedirCancelamentoNumClique(link) {
+  let url;
+  try { url = new URL(link); } catch (erro) { throw new Error(tt('o link de cancelamento não é válido')); }
+  if (url.protocol !== 'https:') throw new Error(tt('o link de cancelamento não é válido'));
+  const controlo = new AbortController();
+  const limite = setTimeout(() => controlo.abort(), CANCELAR_ESPERA_MS);
+  try {
+    await fetch(url.href, {
+      method: 'POST', mode: 'no-cors', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store',
+      body: new URLSearchParams({ 'List-Unsubscribe': 'One-Click' }), signal: controlo.signal
+    });
+  } catch (erro) {
+    throw new Error(erro.name === 'AbortError' ? tt('o serviço da empresa não respondeu a tempo') : tt('não foi possível contactar o serviço da empresa'));
+  } finally {
+    clearTimeout(limite);
+  }
+}
+
+async function executarCancelamentos(token, atual) {
+  let conta = atual.conta;
+  if (token) {
+    try {
+      conta = await confirmarConta(token, atual.conta);
+    } catch (erro) {
+      acessoGmail.revogar();
+      atual.erro = `${erro.message} ${tt('Nenhuma subscrição foi cancelada.')}`;
+      registarEvento('cancelamentos_interrompidos', { motivo: 'conta' });
+      if (lote === atual) renderLote();
+      return;
+    }
+  }
+  atual.passo = 'enviar';
+  if (lote === atual) renderLote();
+  // Um de cada vez, pela ordem da lista
+  for (const item of atual.itens) {
+    if (item.metodo === 'pagina') {
+      item.estado = 'abrir';
+      continue;
+    }
+    item.estado = 'a_enviar';
+    item.motivo = '';
+    if (lote === atual) renderLote();
+    try {
+      if (item.metodo === 'um_clique') {
+        await pedirCancelamentoNumClique(item.link);
+      } else if (item.metodo === 'email') {
+        await gmailFetch('/messages/send', token, GMAIL_QUOTA.CUSTO_SEND, 0, {
+          corpo: { raw: mensagemRaw(item.email.para, item.email.assunto, item.email.corpo) },
+          repetirSeFalhar: false
+        });
+      } else {
+        await new Promise((resolver) => setTimeout(resolver, 200)); // exemplo: nada sai
+      }
+      item.estado = 'feito';
+      marcarCancelada(item.id, conta, item.metodo);
+    } catch (erro) {
+      item.estado = 'falhou';
+      const semPermissao = erro.estado === 403 && /permiss/i.test(erro.message || '');
+      item.motivo = semPermissao ? tt('o Google não deu permissão para enviar emails') : (erro.message || tt('erro desconhecido'));
+    }
+  }
+  if (token) acessoGmail.revogar();
+  const quantos = (metodo) => atual.itens.filter((item) => item.metodo === metodo && item.estado === 'feito').length;
+  registarEvento('cancelamentos_feitos', {
+    umClique: quantos('um_clique'), email: quantos('email'), pagina: atual.itens.filter((item) => item.metodo === 'pagina').length,
+    falhados: atual.itens.filter((item) => item.estado === 'falhou').length, demo: estado.demo
+  });
+  atual.passo = 'fim';
+  if (lote === atual) renderLote();
+  renderTudo();
+}
+
+function tratarCliqueCancelamento(acao, alvo) {
+  const item = alvo?.dataset?.id ? lote.itens.find((existente) => existente.id === alvo.dataset.id) : null;
+  switch (acao) {
+    case 'lote-fechar': fecharLote(); break;
+    case 'lote-conta': lote.conta = alvo.dataset.account; lote.selecionadas = new Set(); renderLote(); break;
+    case 'lote-todas': {
+      const todas = subscricoesPorCancelar(lote.conta).map((empresa) => empresa.id);
+      lote.selecionadas = lote.selecionadas.size === todas.length ? new Set() : new Set(todas);
+      renderLote();
+      break;
+    }
+    case 'lote-rever': {
+      lote.itens = itensDoCancelamento([...lote.selecionadas]);
+      if (!lote.itens.length) break;
+      lote.passo = 'rever';
+      lote.erro = '';
+      renderLote();
+      break;
+    }
+    case 'lote-voltar': lote.passo = 'escolher'; lote.erro = ''; renderLote(); break;
+    case 'lote-enviar': aceitarCancelamentos(); break;
+    case 'lote-abrir-pagina': {
+      // Um separador por clique: é o que o browser deixa abrir
+      if (!item || !/^https:\/\//i.test(item.link)) break;
+      const janela = window.open(item.link, '_blank');
+      if (janela) janela.opener = null;
+      item.estado = 'aberta';
+      item.motivo = '';
+      marcarCancelada(item.id, lote.conta, 'pagina');
+      renderLote();
+      break;
+    }
+    case 'lote-abrir-email': {
+      if (!item?.email) break;
+      abrirEmail(item.email.para, item.email.assunto, item.email.corpo, () => {}, lote.conta);
+      item.estado = 'feito';
+      item.metodo = 'email_manual';
+      item.motivo = '';
+      marcarCancelada(item.id, lote.conta, 'email_manual');
+      renderLote();
+      break;
+    }
+    case 'lote-repetir': {
+      lote.itens = lote.itens.filter((existente) => existente.estado === 'falhou').map((existente) => ({ ...existente, estado: 'espera', motivo: '' }));
+      lote.passo = 'rever';
+      lote.erro = '';
+      renderLote();
+      break;
+    }
+    case 'lote-apagamento': {
+      // O mesmo «Pedir a várias empresas», já com o apagamento e estas empresas escolhidas
+      const ids = lote.itens.map((existente) => existente.id);
+      const conta = lote.conta;
+      fecharLote();
+      abrirLote('cancelamentos', 'erasure');
+      if (!lote) break;
+      if (conta) lote.conta = conta;
+      const prontas = new Set(empresasParaLote('erasure', lote.conta).filter((existente) => !existente.fora).map((existente) => existente.empresa.id));
+      lote.selecionadas = new Set(ids.filter((id) => prontas.has(id)));
+      renderLote();
+      break;
+    }
+    default: break;
+  }
 }
 
 function mostrarMaisOpcoes(empresaId) {
@@ -4637,6 +5096,7 @@ function tratarAcaoClique(alvo, action, dados) {
       break;
     case 'abrir-fonte': registarEvento('noticia_aberta', { noticia: id }); break; // o link abre normalmente
     case 'cancelar-subscricao': cancelarSubscricao(id); break;
+    case 'cancelar-varias': abrirCancelamentos(alvo.dataset.onde || 'resultados'); break;
     case 'apagar-emails': apagarEmailsEmpresa(id); break;
     case 'mapa-zoom': botaoDeZoom(alvo.dataset.zoom); break;
     case 'modo-resultados':

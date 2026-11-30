@@ -1,7 +1,7 @@
 
 'use strict';
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.9' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.10' });
 
 /* ==========================================================================
    Veto+ (subscrição)
@@ -18,7 +18,8 @@ const PLUS = {
   },
   FUNCOES: [
     ['Várias contas', 'Junta os teus emails pessoais e de trabalho numa só análise.', true],
-    ['Limpeza profunda', 'Cancela as subscrições todas de uma vez e apaga os emails antigos dessas empresas.', false],
+    ['Cancelar subscrições de uma vez', 'Escolhe as empresas que te enviam marketing e cancela as subscrições todas com uma só confirmação.', true],
+    ['Limpeza profunda', 'Apaga de uma vez os emails antigos das empresas que escolheres.', false],
     ['Análise contínua', 'A contagem de emails e a gravidade de cada empresa sempre atualizadas.', false],
     // O acompanhamento dos prazos dos pedidos é grátis e está sempre ligado (ver «Monitorização contínua» na página Pedidos)
     ['Pedidos ilimitados', 'Sem o limite do plano grátis: envia quantos pedidos quiseres, a uma empresa ou a várias de uma vez.', true]

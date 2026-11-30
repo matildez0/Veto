@@ -77,6 +77,38 @@ const TRANSLATIONS = {
 
 // Texto em português → inglês (usado por tt() e por data-t)
 const PHRASES_EN = {
+  "Indicar o resultado": "Record the result",
+  "Ainda não está resolvido": "Not resolved yet",
+  "Concluído porque a empresa respondeu. Se quiseres, indica o que respondeu; se só te pediu mais informação, carrega em «Ainda não está resolvido».": "Completed because the company replied. If you like, record what it said; if it only asked you for more information, click “Not resolved yet”.",
+  "Enviado pelo Veto": "Sent by Veto",
+  "Resposta recebida (vista no Gmail)": "Reply received (seen in Gmail)",
+  "Corrigir o endereço e enviar": "Fix the address and send",
+  "A {0} respondeu ao teu pedido.": "{0} replied to your request.",
+  "{0} empresas responderam aos teus pedidos.": "{0} companies replied to your requests.",
+  "O pedido à {0} não foi entregue: confirma o endereço.": "Your request to {0} was not delivered: check the address.",
+  "{0} pedidos não foram entregues: confirma os endereços.": "{0} requests were not delivered: check the addresses.",
+  "A {0} confirmou que recebeu o pedido.": "{0} confirmed it received the request.",
+  "{0} empresas confirmaram que receberam o pedido.": "{0} companies confirmed they received the request.",
+  "Ainda não há resposta ao pedido verificado.": "No reply yet to the request checked.",
+  "Ainda não há respostas nos {0} pedidos verificados.": "No replies yet in the {0} requests checked.",
+  "Não há pedidos enviados pelo Veto à espera de resposta.": "There are no requests sent by Veto waiting for a reply.",
+  "A ligação ao Google ainda não está pronta. Tenta daqui a pouco.": "The connection to Google is not ready yet. Try again shortly.",
+  "O Google não deu acesso, por isso não foi possível ver as respostas.": "Google did not give access, so the replies could not be checked.",
+  "Para ver as respostas, marca no ecrã do Google a caixa «Ver as suas mensagens de email».": "To check replies, tick the box “View your email messages” on the Google screen.",
+  "Não foi possível ver as respostas: {0}": "Could not check the replies: {0}",
+  "{0} {1} pelo Gmail: confirma o endereço": "{0} {1} by Gmail: check the address",
+  "pedido devolvido": "request returned",
+  "pedidos devolvidos": "requests returned",
+  "A ver as respostas…": "Checking replies…",
+  "Ver se responderam": "Check for replies",
+  "O Google pede acesso de leitura. O Veto abre só as conversas dos pedidos que enviou e vê quem respondeu e quando, sem ler o texto. O acesso é cancelado logo a seguir.": "Google will ask for read access. Veto opens only the conversations of the requests it sent and sees who replied and when, without reading the text. Access is revoked right after.",
+  "Respostas vistas pela última vez: {0}": "Replies last checked: {0}",
+  "Os pedidos que enviaste pela tua app de email não são verificados: marca a resposta à mão.": "Requests you sent from your own email app are not checked: mark the reply yourself.",
+  "vista no Gmail": "seen in Gmail",
+  "A empresa confirmou a receção a {0} (resposta automática). O prazo continua a contar.": "The company confirmed receipt on {0} (automatic reply). The deadline keeps running.",
+  "O Gmail devolveu este pedido a {0}: o endereço {1} pode estar errado. Confirma-o na política de privacidade da empresa e envia de novo.": "Gmail returned this request on {0}: the address {1} may be wrong. Check it in the company’s privacy policy and send again.",
+  "A empresa respondeu: visto no Gmail ou indicado por ti.": "The company replied: seen in Gmail or marked by you.",
+  "O Veto só vê se uma empresa respondeu (quem e quando) quando lhe dás acesso ao Gmail, e só nas conversas dos pedidos que enviou. O resultado és tu que indicas. Tudo fica guardado só neste dispositivo.": "Veto only sees whether a company replied (who and when) when you give it access to Gmail, and only in the conversations of the requests it sent. You record the result. Everything is stored only on this device.",
   "O que mudou desde a tua última visita": "What changed since your last visit",
   "e mais {0}.": "and {0} more.",
   "Nada de novo desde a tua última visita.": "Nothing new since your last visit.",
@@ -702,7 +734,6 @@ const PHRASES_EN = {
   "Os contactos de privacidade ainda não estão verificados: confirma o endereço antes de enviar.": "Privacy contacts are not verified yet: check the address before sending.",
   "À espera de resposta": "Waiting for a reply",
   "Concluídos": "Completed",
-  "Os estados dos pedidos são indicados por ti: o Veto não lê as respostas das empresas. Tudo fica guardado só neste dispositivo.": "Request statuses are set by you: Veto does not read companies’ replies. Everything is stored only on this device.",
   "Apagar tudo deste dispositivo": "Delete everything from this device",
   "Notícias": "News",
   "O que as empresas fazem com os teus dados": "What companies do with your data",
@@ -864,7 +895,6 @@ const PHRASES_EN = {
   "Abriste o email, mas ainda não confirmaste o envio.": "You opened the email but haven’t confirmed you sent it.",
   "À espera de resposta: a empresa tem 30 dias.": "Waiting for a reply: the company has 30 days.",
   "O prazo de 30 dias já passou.": "The 30-day deadline has passed.",
-  "A empresa já respondeu ao pedido.": "The company has replied to the request.",
   "Crítica: muito grave": "Critical: very serious",
   "com pedido": "with a request",
   "Como ler o mapa": "How to read the map",
@@ -988,4 +1018,4 @@ initLanguageToggle();
 if (state.lang !== 'pt') applyLanguage();
 document.addEventListener('DOMContentLoaded', () => { initLanguageToggle(); applyLanguage(); });
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.9' });y
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.11' });

@@ -39,6 +39,7 @@ flowchart LR
 | Exposure results (companies, categories, evidence) | Produced on the phone | Encrypted local database | Nobody outside the phone |
 | Request history, dates, notes | Entered by the user | Encrypted local database | Nobody outside the phone |
 | Request text sent to a company | Prepared by Veto, sent by the user | User's email app and mailbox | The company receiving it, and the user's email provider |
+| Reply status of a request (sender, date and `Auto-Submitted` header of messages in the request's own Gmail thread) | Gmail API, only for requests Veto sent | Processed in memory; only the reply date and type (reply, automatic receipt, bounce) are kept with the request | Nobody outside the device |
 | OAuth token | Google | OS secure storage (Keychain, Keystore) | Nobody outside the phone |
 | Company catalogue | GitHub Pages | Cached on the phone | Public |
 
@@ -63,6 +64,8 @@ Each of these can fail, change its rules, or see technical traffic. The app must
 - Only accounts on the test user list can connect, and they see an "unverified app" warning.
 - For projects like this one, **refresh tokens expire after about seven days**, so testers have to authorise again roughly once a week. This fits Veto's model of connecting for each scan.
 - Testing mode does not remove the obligation to protect testers' data and to follow Google's API policies.
+
+**Reply check.** With the same `gmail.readonly` access (at the end of a scan, or from "Check for replies" on the Requests page), Veto opens only the Gmail threads of requests it sent itself (it stores their thread IDs) and reads three headers per message: `From`, the date and `Auto-Submitted`. It never reads the subject, body or attachments of replies, and it does not search the rest of the mailbox for them. A human reply completes the request as "replied"; recording the detailed result is optional, and the user can reopen it if the reply only asked for more information. An automatic receipt only adds a note, and a bounce from `mailer-daemon` flags the address. Requests sent from the user's own email app are not checked.
 
 **Connection per scan.** "Temporary connection" is a behaviour Veto has to build, not something OAuth provides automatically. After a scan, the app can revoke or discard the token, and ask again at the next scan. The team decides in Phase 0 whether the token is revoked after every scan or kept until the user disconnects; either way, "Disconnect Gmail" and "Delete everything" must revoke it, and this must be checked in the user's Google account settings.
 

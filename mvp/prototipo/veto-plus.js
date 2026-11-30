@@ -1,7 +1,6 @@
-
 'use strict';
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.5' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { plus: '2.9' });
 
 /* ==========================================================================
    Veto+ (subscrição)
@@ -31,24 +30,36 @@ let supabaseSession = null;
 // Só depois de saber se há sessão é que o Início mostra a introdução ou os resultados (sem login configurado, não há nada a esperar)
 let sessaoConhecida = !supabaseClient;
 
+/* ==========================================================================
+   O que mudou desde a tua última visita (no Início, para toda a gente)
+   O Veto só compara o que já tem no dispositivo:
+   - empresas novas: depois de uma análise nova do Gmail, em relação à análise anterior;
+   - notícias novas sobre as tuas empresas: as que entraram no catálogo desde a última visita.
+   Não vigia o Gmail entre análises: isso exigiria um servidor e acesso permanente ao email.
+   ========================================================================== */
 const MONITOR_KEY = 'veto.plus.monitorizacao.v1';
 
 let monitorizacao = {
-  ativa: false,
-  frequencia: 'semanal',
-  verificadaEm: null,
-  empresasConhecidas: [],
-  noticiasConhecidas: [],
-  novasEmpresas: [],
-  novasNoticias: []
+  verificadaEm: null,       // a última visita contada (no máximo uma por dia)
+  empresasConhecidas: [],   // ids das empresas já vistas
+  noticiasConhecidas: [],   // ids das notícias já vistas
+  novasEmpresas: [],        // [{ id, name }] encontradas numa análise nova
+  novasNoticias: []         // ids de notícias novas desde a última visita
 };
+const INTERVALO_VISITA_MS = 24 * 60 * 60 * 1000;
 
 function carregarMonitorizacao() {
   try {
     const guardado = JSON.parse(localStorage.getItem(MONITOR_KEY) || 'null');
-    if (guardado) monitorizacao = { ...monitorizacao, ...guardado };
+    if (guardado) {
+      monitorizacao = { ...monitorizacao, ...guardado };
+      delete monitorizacao.ativa;
+      delete monitorizacao.frequencia;
+      // Versões antigas guardavam a notícia inteira: agora só o id
+      monitorizacao.novasNoticias = (monitorizacao.novasNoticias || []).map((n) => (typeof n === 'string' ? n : n?.id)).filter(Boolean);
+    }
   } catch (erro) {
-    // Sem armazenamento: a monitorização vale só nesta sessão.
+    // Sem armazenamento: só vale nesta sessão.
   }
 }
 
@@ -60,7 +71,19 @@ function guardarMonitorizacao() {
   }
 }
 
-// Depois de remover uma conta: a monitorização deixa de guardar empresas e notícias que só vinham dela.
+function empresasMonitorizadas() {
+  return estado.empresas
+    .filter((empresa) => !empresa.dismissed)
+    .map((empresa) => ({ id: empresa.id, name: empresa.name, domain: empresa.domain }));
+}
+
+function noticiasDasMinhasEmpresas() {
+  const dominios = empresasMonitorizadas().map((empresa) => empresa.domain);
+  return NOTICIAS.filter((noticia) =>
+    (noticia.dominios || []).some((dominio) => dominios.some((d) => d === dominio || d.endsWith(`.${dominio}`))));
+}
+
+// Depois de remover uma conta: deixa de guardar empresas e notícias que só vinham dela.
 // "empresasRestantes" são as empresas das contas que ficam.
 function limparMonitorizacaoDeContaRemovida(empresasRestantes) {
   const empresas = (empresasRestantes || []).filter((empresa) => !empresa.dismissed);
@@ -73,302 +96,97 @@ function limparMonitorizacaoDeContaRemovida(empresasRestantes) {
   monitorizacao.empresasConhecidas = monitorizacao.empresasConhecidas.filter((id) => ids.has(id));
   monitorizacao.noticiasConhecidas = monitorizacao.noticiasConhecidas.filter((id) => idsNoticias.has(id));
   monitorizacao.novasEmpresas = monitorizacao.novasEmpresas.filter((empresa) => ids.has(empresa.id));
-  monitorizacao.novasNoticias = monitorizacao.novasNoticias.filter((noticia) => idsNoticias.has(noticia.id));
+  monitorizacao.novasNoticias = monitorizacao.novasNoticias.filter((id) => idsNoticias.has(id));
 
-  // Sem empresas, não há nada para monitorizar
-  if (!ids.size) {
-    monitorizacao.ativa = false;
-    monitorizacao.verificadaEm = null;
-  }
+  // Sem empresas, não há referência para comparar
+  if (!ids.size) monitorizacao.verificadaEm = null;
 
   guardarMonitorizacao();
-  renderMonitorizacao();
+  renderNovidades();
 }
 
-function intervaloMonitorizacao() {
-  return {
-    diaria: 86400000,
-    semanal: 604800000,
-    mensal: 2592000000
-  }[monitorizacao.frequencia] || 604800000;
-}
-
-function empresasMonitorizadas() {
-  return estado.empresas
-    .filter((empresa) => !empresa.dismissed)
-    .map((empresa) => ({
-      id: empresa.id,
-      name: empresa.name,
-      domain: empresa.domain
-    }));
-}
-
-function noticiasDasMinhasEmpresas() {
-  const dominios = new Set(
-    empresasMonitorizadas().map((empresa) => empresa.domain)
-  );
-
-  return NOTICIAS.filter((noticia) =>
-    (noticia.dominios || []).some((dominio) =>
-      [...dominios].some((d) =>
-        d === dominio || d.endsWith(`.${dominio}`)
-      )
-    )
-  );
-}
-
-// Frases da frequência: cada uma com a sua tradução
-function textoDaFrequencia(chave = monitorizacao.frequencia) {
-  return {
-    diaria: tt('todos os dias'),
-    semanal: tt('todas as semanas'),
-    mensal: tt('todos os meses')
-  }[chave] || tt('todas as semanas');
-}
-
-function limiteDaFrequencia(chave = monitorizacao.frequencia) {
-  return {
-    diaria: tt('uma vez por dia'),
-    semanal: tt('uma vez por semana'),
-    mensal: tt('uma vez por mês')
-  }[chave] || tt('uma vez por semana');
-}
-
-// A partir de que dia o Veto volta a verificar
-function proximaVerificacao() {
-  const ultima = monitorizacao.verificadaEm ? new Date(monitorizacao.verificadaEm).getTime() : Date.now();
-  return new Date(ultima + intervaloMonitorizacao()).toISOString();
-}
-
-function verificarMonitorizacao(forcar = false) {
-  if (!monitorizacao.ativa) {
-    mostrarToast(tt('Liga primeiro as novidades.'));
-    return;
+// Chamado depois de uma análise nova: as empresas que não estavam na análise anterior ficam como novas
+function registarAnaliseNova() {
+  if (!estado.empresas.length) return;
+  const empresas = empresasMonitorizadas();
+  const conhecidas = new Set(monitorizacao.empresasConhecidas);
+  if (monitorizacao.verificadaEm) {
+    const jaNovas = new Set(monitorizacao.novasEmpresas.map((empresa) => empresa.id));
+    const novas = empresas.filter((empresa) => !conhecidas.has(empresa.id) && !jaNovas.has(empresa.id));
+    monitorizacao.novasEmpresas = [...monitorizacao.novasEmpresas, ...novas.map(({ id, name }) => ({ id, name }))];
+  } else {
+    // Primeira análise: serve de referência, não há nada de novo
+    monitorizacao.verificadaEm = new Date().toISOString();
+    monitorizacao.noticiasConhecidas = noticiasDasMinhasEmpresas().map((noticia) => noticia.id);
   }
+  monitorizacao.empresasConhecidas = empresas.map((empresa) => empresa.id);
+  guardarMonitorizacao();
+}
 
-  if (!estado.empresas.length) {
-    mostrarToast(tt('Faz primeiro uma análise do Gmail.'));
-    return;
-  }
-
-  if (
-    !forcar &&
-    monitorizacao.verificadaEm &&
-    Date.now() - new Date(monitorizacao.verificadaEm).getTime()
-      < intervaloMonitorizacao()
-  ) {
-    mostrarToast(tt('Já verificámos há pouco. A próxima verificação é a partir de {0}.', [formatarData(proximaVerificacao())]));
-    return;
-  }
-
+// Uma visita nova (a primeira desde há um dia): as notícias novas desde a visita anterior passam a ser mostradas
+function contarVisita() {
+  if (!estado.empresas.length) return;
   const empresas = empresasMonitorizadas();
   const noticias = noticiasDasMinhasEmpresas();
+  const ultima = monitorizacao.verificadaEm ? new Date(monitorizacao.verificadaEm).getTime() : 0;
 
-  const empresasAnteriores = new Set(monitorizacao.empresasConhecidas);
-  const noticiasAnteriores = new Set(monitorizacao.noticiasConhecidas);
+  if (!ultima) {
+    // Sem referência (dados de antes desta versão): o que há agora fica como ponto de partida
+    monitorizacao.empresasConhecidas = empresas.map((empresa) => empresa.id);
+    monitorizacao.noticiasConhecidas = noticias.map((noticia) => noticia.id);
+    monitorizacao.novasEmpresas = [];
+    monitorizacao.novasNoticias = [];
+  } else if (Date.now() - ultima >= INTERVALO_VISITA_MS) {
+    const vistas = new Set(monitorizacao.noticiasConhecidas);
+    monitorizacao.novasNoticias = noticias.filter((noticia) => !vistas.has(noticia.id)).map((noticia) => noticia.id);
+    monitorizacao.noticiasConhecidas = noticias.map((noticia) => noticia.id);
+    monitorizacao.novasEmpresas = [];
+    monitorizacao.empresasConhecidas = empresas.map((empresa) => empresa.id);
+  } else {
+    return;
+  }
 
-  monitorizacao.novasEmpresas = empresas.filter(
-    (empresa) => !empresasAnteriores.has(empresa.id)
-  );
-
-  monitorizacao.novasNoticias = noticias.filter(
-    (noticia) => !noticiasAnteriores.has(noticia.id)
-  );
-
-  monitorizacao.empresasConhecidas = empresas.map((empresa) => empresa.id);
-  monitorizacao.noticiasConhecidas = noticias.map((noticia) => noticia.id);
   monitorizacao.verificadaEm = new Date().toISOString();
-
   guardarMonitorizacao();
-
-  const total =
-    monitorizacao.novasEmpresas.length +
-    monitorizacao.novasNoticias.length;
-
-  if (
-    total &&
-    'Notification' in window &&
-    Notification.permission === 'granted'
-  ) {
-    new Notification(tt('Novidades do Veto+'), {
-      body: tt('{0} {1} desde a última verificação.', [total, plural(total, tt('novidade'), tt('novidades'))])
-    });
-  }
-
-  renderMonitorizacao();
-
-  mostrarToast(
-    total
-      ? tt('{0} {1}. Vê-as nesta página.', [total, plural(total, tt('novidade encontrada'), tt('novidades encontradas'))])
-      : tt('Nada de novo desde a última verificação.')
-  );
 }
 
+function renderNovidades() {
+  const caixa = document.getElementById('novidades-card');
+  if (!caixa || !estado.empresas.length) return;
 
-function alterarFrequenciaMonitorizacao(frequencia) {
-  if (!['diaria', 'semanal', 'mensal'].includes(frequencia)) return;
-  monitorizacao.frequencia = frequencia;
-  guardarMonitorizacao();
-  renderMonitorizacao();
-  if (monitorizacao.ativa) {
-    mostrarToast(tt('Vou verificar {0}.', [textoDaFrequencia(frequencia)]));
-  }
-}
+  contarVisita();
 
-function verificarMonitorizacaoAoAbrir() {
-  if (!monitorizacao.ativa || !temPlus() || !estado.empresas.length) return;
-  const ultima = monitorizacao.verificadaEm
-    ? new Date(monitorizacao.verificadaEm).getTime()
-    : 0;
-  if (Date.now() - ultima >= intervaloMonitorizacao()) {
-    verificarMonitorizacao(false);
-  }
-}
-
-function ativarMonitorizacao() {
-  if (!temPlus()) {
-    abrirPlus('monitorizacao');
-    return;
-  }
-
-  if (!estado.empresas.length) {
-    mostrarToast(tt('Faz primeiro uma análise do Gmail para ligares as novidades.'));
-    return;
-  }
-
-  const frequencia =
-    document.querySelector('input[name="monitor-frequencia"]:checked')?.value || monitorizacao.frequencia || 'semanal';
-
-  abrirFolha({
-    titulo: tt('Ligar as novidades sobre as tuas empresas?'),
-    texto: tt('O Veto vai ver {0}, quando abrires a app, se há empresas novas na tua análise ou notícias de fugas e burlas sobre as tuas empresas. Tudo corre só neste dispositivo.', [textoDaFrequencia(frequencia)]),
-    lista: [
-      [tt('Onde vês as novidades'), tt('Nesta página. Se deres autorização, o browser também te avisa.')],
-      [tt('Como desligar'), tt('Quando quiseres, com o botão «Desligar» desta página.')]
-    ],
-    opcoes: [
-      { label: tt('Ligar'), estilo: 'primary', acao: () => concluirAtivacaoMonitorizacao(frequencia) },
-      { label: tt('Agora não'), estilo: 'ghost', acao: () => {} }
-    ]
-  });
-}
-
-async function concluirAtivacaoMonitorizacao(frequencia) {
-  // Os avisos do browser são um extra: sem eles, as novidades aparecem na mesma nesta página
-  let avisos = 'Notification' in window ? Notification.permission : 'denied';
-  if ('Notification' in window && avisos === 'default') {
-    try {
-      avisos = await Notification.requestPermission();
-    } catch (erro) {
-      avisos = 'denied';
-    }
-  }
-
-  monitorizacao = {
-    ...monitorizacao,
-    ativa: true,
-    frequencia,
-    verificadaEm: new Date().toISOString(),
-    empresasConhecidas: empresasMonitorizadas().map((empresa) => empresa.id),
-    noticiasConhecidas: noticiasDasMinhasEmpresas().map((noticia) => noticia.id),
-    novasEmpresas: [],
-    novasNoticias: []
-  };
-
-  guardarMonitorizacao();
-  renderMonitorizacao();
-  mostrarToast(
-    avisos === 'granted'
-      ? tt('Ligado. Esta primeira verificação serve de referência: só te avisamos do que for novo a partir de agora.')
-      : tt('Ligado. Os avisos do browser estão desligados, por isso vês as novidades nesta página.'),
-    6500
-  );
-}
-
-
-function desativarMonitorizacao() {
-  monitorizacao.ativa = false;
-  monitorizacao.novasEmpresas = [];
-  monitorizacao.novasNoticias = [];
-
-  guardarMonitorizacao();
-  renderMonitorizacao();
-
-  mostrarToast(tt('Desligado. Podes voltar a ligar quando quiseres.'));
-}
-
-function renderMonitorizacao() {
-  const estadoEl = document.getElementById('monitorizacao-estado');
-  const novasEl = document.getElementById('monitorizacao-novas');
-
-  if (!estadoEl || !novasEl) return;
-
-  const ativa = Boolean(monitorizacao.ativa);
-
-  document.querySelectorAll('input[name="monitor-frequencia"]').forEach((input) => {
-    input.checked = input.value === monitorizacao.frequencia;
-  });
-
-  // O estado, à vista: Ligado ou Desligado
-  const pill = document.getElementById('monitorizacao-pill');
-  if (pill) {
-    pill.className = `mt-1 inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-bold ${ativa ? 'bg-lime/10 text-lime' : 'bg-slate-800 text-slate-300'}`;
-    pill.innerHTML = `<span class="h-1.5 w-1.5 rounded-full ${ativa ? 'bg-lime' : 'bg-slate-500'}"></span>${ativa ? tt('Ligado') : tt('Desligado')}`;
-  }
-
-  const ajuda = document.getElementById('monitorizacao-ajuda');
-  if (ajuda) ajuda.textContent = tt('O Veto só verifica quando abres a app, no máximo {0}.', [limiteDaFrequencia()]);
-
-  const ultima = monitorizacao.verificadaEm
-    ? tt('Última verificação: {0}.', [formatarData(monitorizacao.verificadaEm)])
-    : '';
-  const proxima = ativa && monitorizacao.verificadaEm
-    ? tt('Próxima: a partir de {0}.', [formatarData(proximaVerificacao())])
-    : '';
-
-  estadoEl.textContent = ativa
-    ? [tt('Ligado: verifica {0}, quando abres a app.', [textoDaFrequencia()]), ultima, proxima].filter(Boolean).join(' ')
-    : (temPlus()
-      ? tt('Desligado. Liga para receberes avisos de empresas e notícias novas.')
-      : tt('Desligado. Esta função faz parte do Veto+.'));
-
-  const toggle = document.getElementById('monitorizacao-toggle');
-
-  toggle.textContent = ativa
-    ? tt('Desligar')
-    : (temPlus() ? tt('Ligar novidades') : tt('Ligar novidades (Veto+)'));
-
-  toggle.className = ativa
-    ? 'rounded-xl border border-slate-700 px-4 py-3 text-xs font-bold text-rose-200'
-    : 'rounded-xl bg-lime px-4 py-3 text-xs font-bold text-ink';
-
-  toggle.dataset.action = ativa
-    ? 'desativar-monitorizacao'
-    : 'ativar-monitorizacao';
-
-  toggle.setAttribute('aria-pressed', String(ativa));
-
-  // «Verificar agora» só faz sentido com as novidades ligadas
-  document.getElementById('monitorizacao-verificar')?.classList.toggle('hidden', !ativa);
-
-  // Desligado, não há novidades para mostrar
-  if (!ativa) {
-    novasEl.innerHTML = '';
-    return;
-  }
-
+  const idsNoticias = new Set(monitorizacao.novasNoticias);
   const itens = [
     ...monitorizacao.novasEmpresas.map((empresa) =>
-      `<li class="rounded-xl border border-lime/30 bg-lime/10 px-3 py-2 text-xs"><strong>${esc(empresa.name)}</strong> ${tt('é uma empresa nova na tua análise.')}</li>`
-    ),
-    ...monitorizacao.novasNoticias.map((noticia) =>
-      `<li class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs"><strong>${esc(noticia.empresa)}</strong>: ${esc(tt(noticia.titulo))}</li>`
-    )
+      `<li class="rounded-xl border border-lime/30 bg-lime/10 px-3 py-2 text-xs"><strong>${esc(empresa.name)}</strong> ${tt('é uma empresa nova na tua análise.')}</li>`),
+    ...NOTICIAS.filter((noticia) => idsNoticias.has(noticia.id)).map((noticia) =>
+      `<li class="rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs"><strong>${esc(noticia.empresa)}</strong>: ${esc(noticia.titulo)}</li>`)
   ];
 
-  novasEl.innerHTML = itens.length
-    ? `<p class="text-xs font-semibold text-slate-200">${tt('Novo desde a última verificação:')}</p><ul class="flex flex-col gap-2">${itens.join('')}</ul>`
-    : `<p class="text-xs text-mist">${tt('Nada de novo desde a última verificação.')}</p>`;
+  const dias = estado.analisadoEm
+    ? Math.max(0, Math.floor((Date.now() - new Date(estado.analisadoEm).getTime()) / 86400000))
+    : 0;
+  const idade = dias === 0
+    ? tt('Última análise: hoje.')
+    : tt('Última análise: há {0} {1}.', [dias, plural(dias, tt('dia'), tt('dias'))]);
+  const lembrete = dias >= 7
+    ? `<p class="mt-3 text-xs leading-5 text-slate-300">${idade} ${tt('Analisa de novo para veres se há empresas novas.')}</p>
+       <button data-action="nova-analise" type="button" class="mt-2 rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-200 hover:border-slate-500">${tt('Analisar de novo')}</button>`
+    : `<p class="mt-3 text-xs leading-5 text-slate-400">${idade}</p>`;
+
+  // Com muitas novidades de uma vez, mostram-se as primeiras
+  const MAXIMO = 5;
+  const lista = itens.slice(0, MAXIMO);
+  if (itens.length > MAXIMO) lista.push(`<li class="px-1 text-xs text-slate-400">${tt('e mais {0}.', [itens.length - MAXIMO])}</li>`);
+
+  caixa.innerHTML = `
+    <h2 class="font-display text-base font-semibold">${tt('O que mudou desde a tua última visita')}</h2>
+    ${itens.length
+      ? `<ul class="mt-3 flex flex-col gap-2">${lista.join('')}</ul>`
+      : `<p class="mt-2 text-sm text-mist">${tt('Nada de novo desde a tua última visita.')}</p>`}
+    ${lembrete}
+    <p class="mt-3 text-[11px] leading-4 text-slate-500">${tt('O Veto só compara o que já tem: as empresas da tua última análise e as notícias do catálogo (atualizado a {0}). Não vigia o teu Gmail entre análises.', [formatarData(NOTICIAS_ATUALIZADAS)])}</p>`;
 }
 
 function plusComStripe() {
@@ -381,6 +199,24 @@ function desenvolvimentoLocal() {
 
 function temPlus() {
   return Boolean(plus);
+}
+
+// Só em localhost: abrir a app com ?plus=demo liga o Veto+ sem pagamento e ?plus=off desliga-o.
+// Serve para testar as funções do Veto+ sem Stripe. No site publicado não faz nada.
+function plusDeDemonstracao() {
+  return desenvolvimentoLocal() && plus?.origem === 'demo';
+}
+
+function aplicarPlusDeDemonstracao() {
+  if (!desenvolvimentoLocal()) return;
+  const pedido = new URLSearchParams(location.search).get('plus');
+  if (pedido === 'demo') {
+    plus = { plano: 'mensal', origem: 'demo', sessao: '', ativadoEm: new Date().toISOString() };
+    guardarPlus();
+  } else if (pedido === 'off' && plus?.origem === 'demo') {
+    plus = null;
+    guardarPlus();
+  }
 }
 
 function limiteDeContas() {
@@ -429,6 +265,8 @@ async function carregarPlus() {
     }
   } catch (erro) {}
 
+  aplicarPlusDeDemonstracao();
+
   if (!supabaseClient) return;
 
   let session = null;
@@ -443,9 +281,12 @@ async function carregarPlus() {
   aplicarSessao(session);
 
   if (!session) {
-    plus = null;
-    guardarPlus();
+    if (!plusDeDemonstracao()) {
+      plus = null;
+      guardarPlus();
+    }
     renderSessaoSupabase();
+    if (plusDeDemonstracao()) renderTudo();
     return;
   }
 
@@ -476,7 +317,7 @@ async function carregarPlus() {
         currentPeriodEnd: linha.current_period_end,
         cancelAtPeriodEnd: Boolean(linha.cancel_at_period_end)
       }
-    : null;
+    : (plusDeDemonstracao() ? plus : null);
 
   guardarPlus();
   renderSessaoSupabase();
@@ -1382,7 +1223,7 @@ function comprarPlus(plano, onde) {
 
       const { data, error } = await supabaseClient.functions.invoke(
         'create-checkout',
-        { body: { plano } }
+        { body: { plano, volta: location.origin + location.pathname } }
       );
 
       if (error) throw error;

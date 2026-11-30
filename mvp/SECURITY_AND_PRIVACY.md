@@ -39,6 +39,7 @@ flowchart LR
 | Exposure results (companies, categories, evidence) | Produced on the phone | Encrypted local database | Nobody outside the phone |
 | Request history, dates, notes | Entered by the user | Encrypted local database | Nobody outside the phone |
 | Request text sent to a company | Prepared by Veto, sent by the user | User's email app and mailbox | The company receiving it, and the user's email provider |
+| Reply status of a request (sender, date, `Auto-Submitted` header and the ~200-character snippet of messages in the request's own Gmail thread) | Gmail API, only for requests Veto sent | Processed in memory and discarded; only the reply date and category (reply, more information requested, receipt, bounce, suggested result) are kept with the request | Nobody outside the device |
 | OAuth token | Google | OS secure storage (Keychain, Keystore) | Nobody outside the phone |
 | Company catalogue | GitHub Pages | Cached on the phone | Public |
 
@@ -63,6 +64,17 @@ Each of these can fail, change its rules, or see technical traffic. The app must
 - Only accounts on the test user list can connect, and they see an "unverified app" warning.
 - For projects like this one, **refresh tokens expire after about seven days**, so testers have to authorise again roughly once a week. This fits Veto's model of connecting for each scan.
 - Testing mode does not remove the obligation to protect testers' data and to follow Google's API policies.
+
+**Reply check.** With the same `gmail.readonly` access (at the end of a scan, or from "Check for replies" on the Requests page), Veto opens only the Gmail threads of requests it sent itself (it stores their thread IDs). From each message it reads `From`, the date, `Auto-Submitted` and the `snippet` (the ~200-character excerpt Gmail shows in the list). It never fetches the full body or attachments, and it does not search the rest of the mailbox.
+
+The snippet is classified on the device, in memory, with keyword lists in five languages (identity or more information requested, receipt, data sent, erased, refused, no data held, marketing objection accepted) and discarded immediately; only the category is stored with the request, never the text. Rules:
+- A reply that asks for more information keeps the request open and the deadline running.
+- A receipt (by `Auto-Submitted`, by keywords, or any unclassified reply within 48 hours of sending) only adds a note; the deadline keeps running.
+- Any other reply completes the request as "replied", with a suggested result when the snippet indicates one; the user confirms or corrects it, or reopens the request.
+- If a request was completed by a detected reply and no result was confirmed, Veto asks once, after the 30-day deadline, whether the reply resolved it.
+- A bounce from `mailer-daemon` flags the address. Requests sent from the user's own email app are not checked.
+
+This is the only place where Veto reads any message text. It is a deliberate, narrow exception to "headers only", and it must stay on the device.
 
 **Connection per scan.** "Temporary connection" is a behaviour Veto has to build, not something OAuth provides automatically. After a scan, the app can revoke or discard the token, and ask again at the next scan. The team decides in Phase 0 whether the token is revoked after every scan or kept until the user disconnects; either way, "Disconnect Gmail" and "Delete everything" must revoke it, and this must be checked in the user's Google account settings.
 

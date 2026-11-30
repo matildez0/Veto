@@ -377,9 +377,11 @@ const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 // e listar (messages.list) custa 5, ou seja, cerca de 300 emails por minuto. Ficamos a 90 %.
 // Enviar um email (messages.send) custa 100.
 const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
+const CUSTO_CONVERSA = 10; // unidades de quota do Gmail por threads.get (ver se as empresas responderam)
+let verificandoRespostas = false;
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.24';
+const VERSAO_APP = '1.32';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -483,7 +485,9 @@ const OUTCOMES = {
   no_data: { get label() { return tt('Diz que não tem dados meus'); }, holdsData: false, closeReason: 'other', get badge() { return tt('Diz que não tem dados'); } },
   company_refused: { get label() { return tt('Recusou o pedido'); }, holdsData: true, closeReason: 'company_refused', get badge() { return tt('Recusou'); } },
   partial: { get label() { return tt('Respondeu, mas ainda sem resultado'); }, holdsData: null, closeReason: null, get badge() { return tt('Respondeu'); } },
-  no_reply: { get label() { return tt('Sem resposta no prazo'); }, holdsData: null, closeReason: 'no_reply', get badge() { return tt('Sem resposta'); } }
+  no_reply: { get label() { return tt('Sem resposta no prazo'); }, holdsData: null, closeReason: 'no_reply', get badge() { return tt('Sem resposta'); } },
+  // Só o Veto o usa: viu uma resposta no Gmail. O pedido fica concluído; o resultado em detalhe é opcional.
+  replied: { get label() { return tt('Respondeu'); }, holdsData: null, closeReason: 'replied', get badge() { return tt('Respondeu'); } }
 };
 const OUTCOMES_BY_RIGHT = {
   access: ['data_received', 'no_data', 'company_refused', 'partial'],
@@ -715,7 +719,6 @@ carregarPlus().catch((error) => {
   // Mesmo sem saber da subscrição, o Início não fica à espera da sessão para sempre
   sessaoConhecida = true;
   iniciarCheckoutPendente();
-  verificarMonitorizacaoAoAbrir();
   renderTudo();
 }).catch((error) => {
   console.error('Erro ao concluir o arranque:', error);
@@ -753,11 +756,6 @@ document.getElementById('search-input').addEventListener('input', renderEmpresas
 document.addEventListener('click', tratarClique);
 // Que perguntas do guia são abertas, uma vez por pergunta em cada visita
 // (o evento "toggle" não sobe, por isso apanha-se na descida)
-document.addEventListener('change', (evento) => {
-  if (evento.target.matches?.('input[name="monitor-frequencia"]')) {
-    alterarFrequenciaMonitorizacao(evento.target.value);
-  }
-});
 const perguntasAbertas = new Set();
 document.addEventListener('toggle', (evento) => {
   // «Como ler o mapa» fica aberta ou fechada como a pessoa a deixou, mesmo quando o mapa se volta a desenhar
@@ -829,7 +827,8 @@ window.addEventListener('resize', () => {
   clearTimeout(esperaRedimensionar);
   esperaRedimensionar = setTimeout(() => {
     const largura = document.getElementById('dot-map')?.clientWidth;
-    if (vistaAtual() === 'resultados' && modoResultados === 'mapa' && redeDesenhada && largura && Math.abs(largura - redeDesenhada.larguraPx) > 8) renderMapa();
+    if (vistaAtual() === 'resultados' && modoResultados === 'mapa' && redeDesenhada && largura
+      && (Math.abs(largura - redeDesenhada.larguraPx) > 8 || Math.abs(window.innerHeight - redeDesenhada.alturaPx) > 8)) renderMapa();
   }, 200);
 });
 document.addEventListener('visibilitychange', () => {
@@ -972,6 +971,10 @@ function ligarGmail(opcoes = {}) {
       registo.feito('login', tt('Sessão iniciada no Google'));
       button.innerHTML = `${tt('A analisar')} <span class="animate-pulse">•••</span>`;
       analisarCabecalhos(response.access_token, contextoAnalise)
+        // Com o acesso que já existe, vê se as empresas responderam aos pedidos (só as conversas dos pedidos)
+        .then(() => verificarRespostas(response.access_token)
+          .then((resumo) => { const texto = textoDasRespostas(resumo, false); if (texto) { renderTudo(); mostrarToast(texto, 7000, true); } })
+          .catch((erro) => console.warn('Não foi possível ver as respostas aos pedidos:', erro)))
         .catch((error) => {
           mostrarProgresso(null);
           registo.erro(tt('Não foi possível ler o Gmail: {0}', [error.message]));
@@ -1523,6 +1526,7 @@ function substituirEmpresas(novas, demoAtivo, email = '') {
   estado.analisadoEm = new Date().toISOString();
   estado.demo = demoAtivo;
   if (demoAtivo) estado.emailsAnalisados = 0;
+  registarAnaliseNova();
   guardarEstado();
   associarContaRemota(email).catch((error) => {
     console.error('Não foi possível associar a conta Gmail ao utilizador:', error);
@@ -1623,7 +1627,7 @@ function apagarDadosDaConta(email) {
   estado.emailsAnalisados = restantes.reduce((soma, outra) => soma + (outra.emailsAnalisados || 0), 0);
   estado.analisadoEm = restantes.map((outra) => outra.analisadoEm).filter(Boolean).sort().pop() || null;
 
-  // 3. Estado do ecrã e monitorização (Veto+) sem rasto da conta
+  // 3. Estado do ecrã e novidades sem rasto da conta
   renderResumo.novaAnalise = false;
   selecaoMapa = null;
   filtroSetor = 'todos';
@@ -2115,7 +2119,13 @@ function registarSaidaDoPedido(pedidoId, tipo, { email = '', conta = '', thread 
   const agora = new Date().toISOString();
   if (email) pedido.email = email;
   if (conta && !pedido.contaEmail) pedido.contaEmail = conta;
-  if (thread) pedido.gmailThreadId = thread;
+  if (thread) {
+    // Guarda também a conversa anterior: a resposta da empresa pode chegar a qualquer uma
+    pedido.conversas = [...new Set([...(pedido.conversas || []), pedido.gmailThreadId, thread].filter(Boolean))];
+    pedido.gmailThreadId = thread;
+  }
+  // Saiu outra vez (talvez com o endereço corrigido): o aviso de email devolvido deixa de valer
+  delete pedido.devolvidoEm;
   if (via === 'veto') pedido.via = 'veto';
   if (tipo === 'insistencia') {
     pedido.followUpAt = agora;
@@ -2627,6 +2637,8 @@ function aplicarResultado(pedidoId, chave) {
   const agora = new Date().toISOString();
   pedido.outcome = chave;
   pedido.holdsData = resultado.holdsData;
+  delete pedido.sugestao;
+  delete pedido.perguntaFimPrazo;
   registarEvento('resposta_registada', { demo: pedido.demo, direito: pedido.right, area: pedido.companySector, resultado: chave });
   if (!pedido.replyAt && chave !== 'no_reply') pedido.replyAt = agora;
   if (resultado.closeReason) {
@@ -2748,7 +2760,7 @@ function renderTudo() {
   renderPainel();
   renderEmpresas();
   renderPedidos();
-  renderMonitorizacao();
+  renderNovidades();
   renderNoticias();
   atualizarEstadoTema();
   if (vista === 'inicio') registarPlusVisto();
@@ -2870,7 +2882,7 @@ function renderResumo() {
   document.getElementById('intro-panel').classList.toggle('hidden', aEsperarPelaSessao || (analisado && !renderResumo.novaAnalise));
   document.getElementById('home-summary').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
   document.getElementById('next-steps').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
-  document.getElementById('feedback-panel').classList.toggle('hidden', !analisado);
+  document.getElementById('novidades-card').classList.toggle('hidden', !analisado || renderResumo.novaAnalise);
   document.getElementById('next-steps-requests').textContent = enviados ? `(${enviados})` : '';
 
   // Terceiros e fugas nas empresas encontradas (o mapa mostra-os ao tocar numa empresa)
@@ -3280,7 +3292,7 @@ function verificarPrazos() {
   const agora = new Date().toISOString();
   const avisos = [];
   estado.pedidos.forEach((pedido) => {
-    if (pedido.status !== 'sent' || !pedido.dueDate) return;
+    if (pedido.status !== 'sent' || !pedido.dueDate || pedido.devolvidoEm) return;
     const dias = diasAte(pedido.dueDate);
     const direito = RIGHTS[pedido.right].short.toLowerCase();
     if (dias < 0 && !pedido.avisoAtraso) {
@@ -3295,6 +3307,13 @@ function verificarPrazos() {
   });
   estado.acompanhadoEm = agora;
   guardarEstado();
+  // Concluído por uma resposta vista no Gmail, sem resultado indicado e o prazo já passou: pergunta uma vez
+  const porConfirmar = estado.pedidos.find((pedido) => pedido.outcome === 'replied' && pedido.dueDate && diasAte(pedido.dueDate) < 0
+    && !pedido.perguntaFimPrazo && (!pedido.perguntaAdiadaAte || pedido.perguntaAdiadaAte < agora));
+  if (porConfirmar && !avisos.length) {
+    perguntarSeResolveu(porConfirmar);
+    return;
+  }
   if (avisos.length) {
     renderTudo();
     const texto = avisos.length === 1 ? avisos[0] : tt('{0} pedidos com o prazo a terminar ou ultrapassado.', [avisos.length]);
@@ -3313,6 +3332,239 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(verificarPrazos, ACOMPANHAR_CADA_MS);
 setTimeout(verificarPrazos, 1500);
+
+/* ==========================================================================
+   Respostas aos pedidos: só nas conversas que o próprio Veto enviou
+   Com o acesso de leitura que a pessoa dá (numa análise, ou em «Ver se responderam»), o Veto abre a conversa
+   de cada pedido que enviou. De cada mensagem da empresa lê o remetente, a data, o cabeçalho Auto-Submitted e o
+   excerto que o Gmail mostra na lista (o «snippet», cerca de 200 caracteres). Nunca o email inteiro nem os anexos.
+   O excerto é classificado aqui, em memória, e descartado logo: só fica a categoria (por exemplo «pediu mais
+   informação»). Nada sai do dispositivo, e o acesso é revogado logo a seguir.
+   ========================================================================== */
+const JANELA_CONFIRMACAO_MS = 48 * 60 * 60 * 1000; // respostas mais rápidas costumam ser confirmações de receção
+
+// Pedidos enviados pelo Veto (têm conversa no Gmail) que ainda esperam resposta
+function pedidosComConversa(contaEmail = '') {
+  const conta = String(contaEmail || '').toLowerCase();
+  return estado.pedidos.filter((pedido) => pedido.status === 'sent' && pedido.gmailThreadId
+    && (!conta || !pedido.contaEmail || pedido.contaEmail.toLowerCase() === conta));
+}
+
+function cabecalhoDe(mensagem, nome) {
+  return (mensagem.payload?.headers || []).find((cabecalho) => cabecalho.name.toLowerCase() === nome.toLowerCase())?.value || '';
+}
+
+// O excerto vem com entidades HTML e acentos: fica em minúsculas, sem acentos, para comparar com as listas
+function normalizarExcerto(texto) {
+  return String(texto || '')
+    .replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/\s+/g, ' ');
+}
+
+// O que a resposta parece dizer, pela ordem em que conta (a primeira que encaixa ganha).
+// Português, inglês, espanhol, francês e alemão: as línguas mais comuns nas respostas a pedidos RGPD.
+const CATEGORIAS_DO_EXCERTO = [
+  ['informacao', /identidade|identificacao|documento de identifica|copia do (cc|cartao|documento|bi)|comprovativo|confirmar a sua identidade|verificar a sua identidade|mais informac|informacao adicional|verify your identity|confirm your identity|proof of (identity|id)|identity verification|photo id|identification document|more information|additional information|further information|verificar su identidad|documento de identidad|informacion adicional|justificatif d'identite|piece d'identite|verifier votre identite|identitatsnachweis|ausweis|ihre identitat/],
+  ['recusa', /nao (podemos|e possivel) (dar seguimento|satisfazer|cumprir|aceder)|recusamos|indeferid|unable to (comply|process|fulfil|fulfill|action)|cannot (comply|process|fulfil|fulfill)|we (must|have to) (decline|refuse)|not able to (comply|process)|no podemos (atender|tramitar)|ne pouvons pas (donner suite|traiter)|konnen ihrem antrag nicht/],
+  ['semDados', /nao (temos|possuimos|encontramos|detemos) (quaisquer |nenhuns |qualquer )?(dados|registo|conta)|no (personal )?(data|records?|account) (associated|found|held|linked)|(do not|don't|does not) hold any|could not (find|locate) any (account|data|record)|no tenemos (datos|ninguna cuenta)|aucune donnee|keine (daten|personenbezogenen)/],
+  ['apagado', /(foram|foi) (eliminad|apagad|removid|suprimid)|(eliminamos|apagamos|removemos) (os seus|a sua|todos)|ha(ve|s) been (deleted|erased|removed|anonymi[sz]ed)|we (have )?(deleted|erased)|account (has been )?(deleted|closed)|hemos (eliminado|suprimido)|han sido (eliminados|suprimidos)|ont ete (supprimees|effacees)|wurden geloscht/],
+  ['oposicao', /(removid|retirad)[oa]s? (da|das) (lista|comunica)|deixara de receber|nao voltara a receber|(unsubscribed|opted out)|no longer (receive|be contacted|use your data for marketing)|removed (you )?from (our|the) (mailing|marketing)|dado de baja|ne recevrez plus|keine werbung mehr/],
+  ['dados', /em anexo|seguem? (em anexo|os seus dados)|anexamos|anexo (encontra|segue)|please find attached|attached (is|are|you will find|please find|to this)|copy of your (personal )?data|your data (export|is ready|file)|download your (data|information)|descarregar os (seus )?dados|link para (descarregar|transferir)|adjunto (encontrara|le enviamos)|ci-joint|im anhang|datenauskunft/],
+  ['recebido', /recebemos o seu|recebemos a sua|(o seu|seu) pedido foi recebido|acusamos a rece|we (have )?received your|we've received your|thank you for (your|contacting)|your request has been received|has been (logged|registered|submitted)|ticket|numero de (pedido|processo|referencia)|request (number|id|reference)|case (number|id)|hemos recibido|nous avons (bien )?recu|wir haben ihre (anfrage|nachricht) erhalten|eingangsbestatigung/]
+];
+
+function classificarExcerto(excerto) {
+  const texto = normalizarExcerto(excerto);
+  if (!texto) return '';
+  return CATEGORIAS_DO_EXCERTO.find(([, padrao]) => padrao.test(texto))?.[0] || '';
+}
+
+// Que resultado a categoria sugere, se fizer sentido para o direito pedido
+const SUGESTAO_DA_CATEGORIA = { recusa: 'company_refused', semDados: 'no_data', apagado: 'data_erased', oposicao: 'objection_accepted', dados: 'data_received' };
+function sugestaoPara(pedido, categoria) {
+  const chave = SUGESTAO_DA_CATEGORIA[categoria];
+  return chave && (OUTCOMES_BY_RIGHT[pedido.right] || []).includes(chave) ? chave : '';
+}
+
+// O que diz a conversa depois do envio. Conta a mensagem mais recente que diga alguma coisa; uma simples
+// confirmação de receção não apaga uma mensagem anterior mais importante.
+//   'resposta' (com categoria) · 'informacao' (pediu mais informação) · 'recebido' · 'devolvido' · '' (nada)
+function lerConversa(conversa, desdeISO, enviadoEm, contarDevolvidos) {
+  const desde = new Date(desdeISO).getTime() - 60 * 1000;
+  const envio = new Date(enviadoEm).getTime();
+  let achado = { tipo: '', em: null, categoria: '' };
+  for (const mensagem of (conversa?.messages || []).slice().sort((a, b) => Number(a.internalDate) - Number(b.internalDate))) {
+    const quando = Number(mensagem.internalDate || 0);
+    if (!quando || quando < desde || (mensagem.labelIds || []).includes('SENT')) continue;
+    let tipo;
+    let categoria = '';
+    if (/mailer-daemon|postmaster/i.test(cabecalhoDe(mensagem, 'From'))) {
+      tipo = contarDevolvidos ? 'devolvido' : '';
+    } else {
+      categoria = classificarExcerto(mensagem.snippet); // o excerto não sai daqui
+      const automatico = cabecalhoDe(mensagem, 'Auto-Submitted').trim().toLowerCase();
+      if (categoria === 'informacao') tipo = 'informacao';
+      else if (SUGESTAO_DA_CATEGORIA[categoria]) tipo = 'resposta';
+      else if (categoria === 'recebido' || (automatico && automatico !== 'no')) tipo = 'recebido';
+      else tipo = quando - envio < JANELA_CONFIRMACAO_MS ? 'recebido' : 'resposta';
+    }
+    if (!tipo) continue;
+    if (tipo === 'recebido' && achado.tipo && achado.tipo !== 'recebido') continue;
+    if (tipo === 'recebido' && achado.tipo === 'recebido') continue; // fica a primeira confirmação
+    achado = { tipo, em: new Date(quando).toISOString(), categoria };
+  }
+  return achado;
+}
+
+async function verificarRespostas(accessToken) {
+  const perfil = await gmailFetch('/profile', accessToken, GMAIL_QUOTA.CUSTO_LIST).catch(() => null);
+  const resumo = { verificados: 0, respostas: [], automaticas: [], devolvidos: [], informacao: [] };
+  for (const pedido of pedidosComConversa(perfil?.emailAddress)) {
+    const conversas = [...new Set([...(pedido.conversas || []), pedido.gmailThreadId].filter(Boolean))];
+    const desde = [pedido.sentAt, pedido.respostaIgnoradaAte].filter(Boolean).sort().pop();
+    let achado = { tipo: '', em: null, categoria: '' };
+    for (const id of conversas) {
+      let conversa;
+      try {
+        conversa = await gmailFetch(`/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Auto-Submitted&fields=messages(internalDate,labelIds,snippet,payload/headers)`, accessToken, CUSTO_CONVERSA);
+      } catch (erro) {
+        if (erro.estado === 404) continue; // a conversa foi apagada no Gmail
+        throw erro;
+      }
+      // Um email devolvido só conta na conversa do último envio (antes, o endereço pode ter sido corrigido)
+      const daConversa = lerConversa(conversa, desde, pedido.sentAt, id === pedido.gmailThreadId);
+      conversa = null; // os excertos não ficam em memória
+      if (!daConversa.tipo) continue;
+      const maisRecente = !achado.em || daConversa.em > achado.em;
+      if (achado.tipo === '' || (daConversa.tipo !== 'recebido' && (achado.tipo === 'recebido' || maisRecente))) achado = daConversa;
+    }
+    resumo.verificados += 1;
+    if (achado.tipo === 'resposta') {
+      // Respondeu: o pedido fica concluído. Se o excerto sugerir o resultado, a pessoa confirma-o com um toque.
+      const agora = new Date().toISOString();
+      pedido.respostaVistaEm = achado.em;
+      pedido.replyAt = achado.em;
+      pedido.outcome = 'replied';
+      pedido.holdsData = null;
+      pedido.status = 'closed';
+      pedido.closedAt = agora;
+      pedido.closeReason = 'replied';
+      const sugestao = sugestaoPara(pedido, achado.categoria);
+      if (sugestao) pedido.sugestao = sugestao; else delete pedido.sugestao;
+      pedido.timeline.push({ to: 'closed', at: agora, visto: 'gmail' });
+      delete pedido.devolvidoEm;
+      delete pedido.informacaoPedidaEm;
+      resumo.respostas.push(pedido.companyName);
+    } else if (achado.tipo === 'informacao' && achado.em !== pedido.informacaoPedidaEm) {
+      // Pediu mais informação (por exemplo, prova de identidade): continua em curso, o prazo continua
+      pedido.informacaoPedidaEm = achado.em;
+      delete pedido.devolvidoEm;
+      resumo.informacao.push(pedido.companyName);
+    } else if (achado.tipo === 'devolvido' && !pedido.devolvidoEm) {
+      pedido.devolvidoEm = achado.em;
+      resumo.devolvidos.push(pedido.companyName);
+    } else if (achado.tipo === 'recebido' && !pedido.recebidoEm) {
+      pedido.recebidoEm = achado.em;
+      resumo.automaticas.push(pedido.companyName);
+    }
+  }
+  estado.respostasVistasEm = new Date().toISOString();
+  guardarEstado();
+  return resumo;
+}
+
+function textoDasRespostas(resumo, mesmoSemNada = true) {
+  const frases = [];
+  const r = resumo.respostas, d = resumo.devolvidos, a = resumo.automaticas, i = resumo.informacao || [];
+  if (r.length) frases.push(r.length === 1 ? tt('A {0} respondeu ao teu pedido.', [r[0]]) : tt('{0} empresas responderam aos teus pedidos.', [r.length]));
+  if (i.length) frases.push(i.length === 1 ? tt('A {0} pediu-te mais informação.', [i[0]]) : tt('{0} empresas pediram-te mais informação.', [i.length]));
+  if (d.length) frases.push(d.length === 1 ? tt('O pedido à {0} não foi entregue: confirma o endereço.', [d[0]]) : tt('{0} pedidos não foram entregues: confirma os endereços.', [d.length]));
+  if (a.length) frases.push(a.length === 1 ? tt('A {0} confirmou que recebeu o pedido.', [a[0]]) : tt('{0} empresas confirmaram que receberam o pedido.', [a.length]));
+  if (!frases.length && mesmoSemNada) frases.push(resumo.verificados === 1 ? tt('Ainda não há resposta ao pedido verificado.') : tt('Ainda não há respostas nos {0} pedidos verificados.', [resumo.verificados]));
+  return frases.join(' ');
+}
+
+// Botão «Ver se responderam»: acesso de leitura só para isto, revogado logo a seguir
+function verRespostasAgora() {
+  if (verificandoRespostas) return;
+  if (!autenticado()) { abrirAuthModal(); return; }
+  const pedidos = pedidosComConversa();
+  if (!pedidos.length) { mostrarToast(tt('Não há pedidos enviados pelo Veto à espera de resposta.')); return; }
+  const clientId = document.getElementById('google-client-id').value.trim();
+  if (!clientId || !window.google?.accounts?.oauth2) { mostrarToast(tt('A ligação ao Google ainda não está pronta. Tenta daqui a pouco.')); return; }
+  const conta = pedidos.find((pedido) => pedido.contaEmail)?.contaEmail || '';
+  const terminar = () => { verificandoRespostas = false; renderTudo(); };
+  verificandoRespostas = true;
+  renderAcompanhamento();
+  const tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: clientId,
+    scope: GMAIL_READ_SCOPE,
+    ...(conta ? { login_hint: conta } : {}),
+    error_callback: () => terminar(),
+    callback: async (response) => {
+      if (response.error) {
+        terminar();
+        mostrarToast(tt('O Google não deu acesso, por isso não foi possível ver as respostas.'));
+        return;
+      }
+      acessoGmail.definir(response.access_token);
+      if (google.accounts.oauth2.hasGrantedAllScopes?.(response, GMAIL_READ_SCOPE) === false) {
+        acessoGmail.revogar();
+        terminar();
+        mostrarToast(tt('Para ver as respostas, marca no ecrã do Google a caixa «Ver as suas mensagens de email».'));
+        return;
+      }
+      try {
+        mostrarToast(textoDasRespostas(await verificarRespostas(response.access_token)), 7000, true);
+      } catch (erro) {
+        mostrarToast(tt('Não foi possível ver as respostas: {0}', [erro.message]));
+      } finally {
+        acessoGmail.revogar();
+        terminar();
+      }
+    }
+  });
+  tokenClient.requestAccessToken({ prompt: '' });
+}
+
+function perguntarSeResolveu(pedido) {
+  abrirFolha({
+    titulo: tt('A resposta da {0} resolveu o pedido?', [pedido.companyName]),
+    texto: tt('A {0} respondeu a {1} e o prazo de 30 dias já terminou. Se a resposta só pedia mais informação, o pedido continua por cumprir.', [pedido.companyName, formatarData(pedido.respostaVistaEm || pedido.replyAt)]),
+    opcoes: [
+      { label: tt('Sim, resolveu'), estilo: 'primary', acao: () => { pedido.perguntaFimPrazo = new Date().toISOString(); guardarEstado(); registarResposta(pedido.id); } },
+      { label: tt('Não, só pediu mais informação'), estilo: 'secondary', acao: () => reabrirPedido(pedido.id) },
+      { label: tt('Perguntar amanhã'), estilo: 'ghost', acao: () => { pedido.perguntaAdiadaAte = new Date(Date.now() + 86400000).toISOString(); guardarEstado(); } }
+    ]
+  });
+}
+
+// «Ainda não está resolvido»: volta a estar em curso, com o prazo de antes.
+// A resposta já vista deixa de contar; só uma resposta nova o volta a concluir.
+function reabrirPedido(pedidoId) {
+  const pedido = obterPedido(pedidoId);
+  if (!pedido || pedido.outcome !== 'replied') return;
+  pedido.respostaIgnoradaAte = new Date(new Date(pedido.respostaVistaEm || Date.now()).getTime() + 61 * 1000).toISOString();
+  delete pedido.respostaVistaEm;
+  delete pedido.sugestao;
+  delete pedido.perguntaFimPrazo;
+  pedido.outcome = null;
+  pedido.replyAt = null;
+  pedido.closedAt = null;
+  pedido.closeReason = null;
+  // Foi a própria pessoa que decidiu: não precisa do aviso genérico de «não respondeu» (o cartão já mostra a insistência)
+  if (pedido.dueDate && diasAte(pedido.dueDate) < 0) pedido.avisoAtraso = new Date().toISOString();
+  mudarEstado(pedido, 'sent');
+}
+
+// Link para a conversa do pedido no Gmail (na conta de onde saiu)
+function urlDaConversa(pedido) {
+  const id = encodeURIComponent(pedido.gmailThreadId || '');
+  return pedido.contaEmail
+    ? `https://mail.google.com/mail/?authuser=${encodeURIComponent(pedido.contaEmail)}#all/${id}`
+    : `https://mail.google.com/mail/u/0/#all/${id}`;
+}
 
 // Se havia uma janela aberta, a verificação ficou à espera: retoma-se logo que ela fecha
 function retomarVerificacao() {
@@ -3334,8 +3586,12 @@ function renderAcompanhamento() {
   if (!caixa) return;
   const emCurso = pedidosEmCurso();
   const enviados = emCurso.filter((pedido) => pedido.status === 'sent');
-  const atrasados = enviados.filter((pedido) => diasAte(pedido.dueDate) < 0);
+  const atrasados = enviados.filter((pedido) => diasAte(pedido.dueDate) < 0 && !pedido.devolvidoEm);
   const porConfirmar = emCurso.filter((pedido) => pedido.status === 'awaiting_confirmation');
+  const devolvidos = enviados.filter((pedido) => pedido.devolvidoEm);
+  const pedemInformacao = enviados.filter((pedido) => pedido.informacaoPedidaEm);
+  const comConversa = pedidosComConversa();
+  const semConversa = enviados.filter((pedido) => !pedido.gmailThreadId);
   const proximo = enviados.filter((pedido) => diasAte(pedido.dueDate) >= 0).sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
   const dias = proximo ? diasAte(proximo.dueDate) : null;
   const linha = (cor, texto) => `<li class="flex items-start gap-2.5"><span class="mt-1.5 h-2 w-2 shrink-0 rounded-full ${cor}"></span><span>${texto}</span></li>`;
@@ -3345,8 +3601,19 @@ function renderAcompanhamento() {
       : linha('bg-slate-600', tt('Não tens pedidos à espera de resposta.')),
     proximo ? linha('bg-slate-500', tt('Próximo prazo: {0}, {1} ({2})', [`<span class="font-semibold text-slate-100">${esc(proximo.companyName)}</span>`, formatarData(proximo.dueDate), dias === 0 ? tt('termina hoje') : tt('faltam {0} {1}', [dias, plural(dias, tt('dia'), tt('dias'))])])) : '',
     atrasados.length ? linha('bg-orange-400', `<span class="font-semibold text-orange-300">${tt('{0} {1} sem resposta no prazo', [atrasados.length, plural(atrasados.length, tt('pedido'), tt('pedidos'))])}</span>`) : '',
-    porConfirmar.length ? linha('bg-rose-400', tt('{0} {1} por confirmares', [porConfirmar.length, plural(porConfirmar.length, tt('envio'), tt('envios'))])) : ''
+    porConfirmar.length ? linha('bg-rose-400', tt('{0} {1} por confirmares', [porConfirmar.length, plural(porConfirmar.length, tt('envio'), tt('envios'))])) : '',
+    pedemInformacao.length ? linha('bg-amber-300', `<span class="font-semibold text-amber-200">${tt('{0} {1} mais informação', [pedemInformacao.length, plural(pedemInformacao.length, tt('empresa pediu-te'), tt('empresas pediram-te'))])}</span>`) : '',
+    devolvidos.length ? linha('bg-rose-400', `<span class="font-semibold text-rose-200">${tt('{0} {1} pelo Gmail: confirma o endereço', [devolvidos.length, plural(devolvidos.length, tt('pedido devolvido'), tt('pedidos devolvidos'))])}</span>`) : ''
   ].filter(Boolean).join('');
+  const respostasHtml = comConversa.length ? `
+    <div class="rounded-xl border border-slate-800 bg-ink/40 p-3">
+      <button data-action="ver-respostas" type="button" ${verificandoRespostas ? 'disabled' : ''} class="rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink disabled:opacity-60">${verificandoRespostas ? tt('A ver as respostas…') : tt('Ver se responderam')}</button>
+      <p class="mt-2 text-[11px] leading-4 text-slate-400">${tt('O Google pede acesso de leitura. O Veto abre só as conversas dos pedidos que enviou e lê quem respondeu, quando e o início da resposta, para perceber o que diz. Nada é guardado nem sai do dispositivo, e o acesso é cancelado logo a seguir.')}</p>
+      ${estado.respostasVistasEm ? `<p class="mt-1 text-[11px] text-slate-500">${tt('Respostas vistas pela última vez: {0}', [new Date(estado.respostasVistasEm).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })])}</p>` : ''}
+    </div>` : '';
+  const semConversaHtml = semConversa.length
+    ? `<p class="mt-2 text-[11px] leading-4 text-slate-500">${tt('Os pedidos que enviaste pela tua app de email não são verificados: marca a resposta à mão.')}</p>`
+    : '';
   const avisos = 'Notification' in window ? Notification.permission : 'indisponivel';
   const avisosHtml = {
     default: `<button data-action="ativar-avisos" type="button" class="rounded-lg border border-slate-700 px-3 py-2 text-xs font-bold text-slate-200 hover:border-slate-500">${tt('Receber avisos no dispositivo')}</button>`,
@@ -3354,16 +3621,25 @@ function renderAcompanhamento() {
     denied: `<p class="text-xs text-slate-400">${tt('Avisos no dispositivo: bloqueados nas definições do browser.')}</p>`,
     indisponivel: ''
   }[avisos];
+  // Em ecrãs largos ocupa a largura da página: o estado dos prazos à esquerda, as respostas e os avisos à direita
   caixa.innerHTML = `
     <div class="flex items-center justify-between gap-3">
       <h2 class="font-display text-base font-semibold">${tt('Monitorização contínua')}</h2>
       <span class="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-lime/10 px-2.5 py-1 text-[11px] font-bold text-lime"><span class="h-1.5 w-1.5 rounded-full bg-lime"></span>${tt('Ligada')}</span>
     </div>
-    <p class="mt-2 text-xs leading-5 text-mist">${tt('O Veto vigia os prazos dos teus pedidos enquanto a app está aberta e avisa-te quando uma empresa passa os 30 dias sem responder. É grátis e não tens de ligar nada.')}</p>
-    <ul class="mt-3 flex flex-col gap-1.5 text-xs leading-5 text-slate-300">${itens}</ul>
-    <div class="mt-3 flex flex-wrap items-center justify-between gap-3">
-      ${avisosHtml}
-      <p class="text-[11px] text-slate-500">${estado.acompanhadoEm ? tt('Última verificação: {0}', [new Date(estado.acompanhadoEm).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })]) : ''}</p>
+    <div class="mt-2 grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-8">
+      <div class="min-w-0">
+        <p class="text-xs leading-5 text-mist">${tt('O Veto vigia os prazos dos teus pedidos enquanto a app está aberta e avisa-te quando uma empresa passa os 30 dias sem responder. É grátis e não tens de ligar nada.')}</p>
+        <ul class="mt-3 flex flex-col gap-1.5 text-xs leading-5 text-slate-300">${itens}</ul>
+        ${semConversaHtml}
+      </div>
+      <div class="flex min-w-0 flex-col gap-3">
+        ${respostasHtml}
+        <div class="flex flex-wrap items-center justify-between gap-3 ${respostasHtml ? '' : 'lg:mt-auto'}">
+          ${avisosHtml}
+          <p class="text-[11px] text-slate-500">${estado.acompanhadoEm ? tt('Última verificação: {0}', [new Date(estado.acompanhadoEm).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })]) : ''}</p>
+        </div>
+      </div>
     </div>`;
 }
 
@@ -3466,8 +3742,8 @@ function desenharRede(rede) {
   const caixa = document.getElementById('dot-map');
   const computador = window.matchMedia('(min-width: 1024px)').matches;
   const larguraPx = caixa?.clientWidth || 330;
-  const proporcaoMax = computador ? Math.min(1.2, Math.max(0.5, (window.innerHeight - 230) / larguraPx)) : 1.3;
-  const proporcaoMin = computador ? 0.45 : 0.8;
+  const proporcaoMax = computador ? Math.min(1.2, Math.max(0.3, (window.innerHeight - 230) / larguraPx)) : 1.3;
+  const proporcaoMin = computador ? 0.2 : 0.8;
   const pesoX = Math.min(1.05, Math.max(0.6, proporcaoMax * 0.85));
   const letra = computador ? 12 : REDE.LETRA;
 
@@ -3501,15 +3777,25 @@ function desenharRede(rede) {
   // 3. O desenho fica centrado em (0, 0), nem muito achatado nem muito comprido
   const limites = grupos.reduce((l, g) => ({
     x1: Math.min(l.x1, g.x - g.raio), x2: Math.max(l.x2, g.x + g.raio),
-    y1: Math.min(l.y1, g.y - g.raio - REDE.FOLGA), y2: Math.max(l.y2, g.y + g.raio)
+    y1: Math.min(l.y1, g.y - g.raio), y2: Math.max(l.y2, g.y + g.raio)
   }), { x1: Infinity, x2: -Infinity, y1: Infinity, y2: -Infinity });
   const cx = (limites.x1 + limites.x2) / 2;
-  const cy = (limites.y1 + limites.y2) / 2;
   // Com poucas empresas, os pontos não crescem demasiado num ecrã grande
   let W = Math.max(220, larguraPx * (computador ? 0.3 : 0.6), limites.x2 - limites.x1 + 16);
-  let H = limites.y2 - limites.y1 + 16;
-  if (H < W * proporcaoMin) H = W * proporcaoMin;
-  if (H > W * proporcaoMax) W = H / proporcaoMax;
+  // Na vertical só sobra o espaço do nome da área (em cima) e uma folga pequena (em baixo), contados em píxeis do ecrã:
+  // assim o mapa ocupa só a altura de que precisa, com qualquer zoom do browser, e o texto à volta cabe no ecrã.
+  let H = 0;
+  let cy = 0;
+  for (let volta = 0; volta < 4; volta++) {
+    const unidade = W / larguraPx;
+    const cima = (letra + 10) * unidade;
+    const baixo = 8 * unidade;
+    cy = (limites.y1 - cima + limites.y2 + baixo) / 2;
+    H = limites.y2 - limites.y1 + cima + baixo;
+    if (H < W * proporcaoMin) H = W * proporcaoMin;
+    if (H <= W * proporcaoMax + 0.5) break;
+    W = H / proporcaoMax;
+  }
   // "u" converte píxeis em unidades do desenho: os nomes e as linhas ficam sempre
   // do mesmo tamanho no ecrã, com 5 ou 500 empresas, no telemóvel ou no computador
   const u = W / larguraPx;
@@ -3638,7 +3924,7 @@ function desenharRede(rede) {
     stroke="#19131b" stroke-width="${r1(3 * u)}" stroke-linejoin="round" paint-order="stroke"
     ${et.setor ? `pointer-events="auto" data-action="mapa-setor" data-sector="${et.setor}" class="cursor-pointer"` : 'pointer-events="none"'}>${esc(et.texto)}</text>`).join('');
 
-  redeDesenhada = { pos, raios, W, H, u, letra, larguraPx, etiquetas, zoomMax, zoomNomes, grupos: new Map(grupos.map((g) => [g.chave, g.raio])) };
+  redeDesenhada = { pos, raios, W, H, u, letra, larguraPx, alturaPx: window.innerHeight, etiquetas, zoomMax, zoomNomes, grupos: new Map(grupos.map((g) => [g.chave, g.raio])) };
 
   const gradiente = (id, cor) => `<radialGradient id="${id}"><stop offset="0" stop-color="${cor}" stop-opacity="0.45"/><stop offset="0.45" stop-color="${cor}" stop-opacity="0.14"/><stop offset="1" stop-color="${cor}" stop-opacity="0"/></radialGradient>`;
   const botao = (zoom, rotulo, conteudo) => `<button data-action="mapa-zoom" data-zoom="${zoom}" type="button" aria-label="${rotulo}" title="${rotulo}"
@@ -3915,6 +4201,7 @@ const ANEIS = {
 function estadoDoNo(no) {
   if (!no.ultimo || no.balde === 'sempedido') return '';
   if (no.ultimo.status === 'awaiting_confirmation') return 'confirmar';
+  if (no.ultimo.status === 'reply_received') return 'respondeu';
   if (no.balde === 'atraso') return 'atraso';
   if (no.balde === 'espera') return 'espera';
   return 'respondeu';
@@ -3958,7 +4245,7 @@ function legendaDaRede(rede) {
     { chave: 'confirmar', titulo: tt('Pedido pendente'), texto: tt('Abriste o email, mas ainda não confirmaste o envio.') },
     { chave: 'espera', titulo: tt('Pedido enviado'), texto: tt('À espera de resposta: a empresa tem 30 dias.') },
     { chave: 'atraso', titulo: tt('Sem resposta'), texto: tt('O prazo de 30 dias já passou.') },
-    { chave: 'respondeu', titulo: tt('Respondeu'), texto: tt('A empresa já respondeu ao pedido.') }
+    { chave: 'respondeu', titulo: tt('Respondeu'), texto: tt('A empresa respondeu: visto no Gmail ou indicado por ti.') }
   ].map((item) => ({ ...item, n: nos.filter((no) => estadoDoNo(no) === item.chave).length }));
   const semPedido = nos.length - comPedido;
   const gravidades = {
@@ -4165,7 +4452,7 @@ function criarCartaoPedido(pedido) {
   const setor = SECTORS[pedido.companySector] || SECTORS.outros;
   const prazo = pedido.dueDate ? diasAte(pedido.dueDate) : null;
   let linhaPrazo = '';
-  if (pedido.status === 'sent' && prazo !== null) {
+  if (pedido.status === 'sent' && prazo !== null && !pedido.devolvidoEm) {
     linhaPrazo = prazo >= 0
       ? `<span class="text-slate-300">${tt('Prazo:')} ${formatarData(pedido.dueDate)} · ${prazo === 0 ? tt('termina hoje') : tt('faltam {0} {1}', [prazo, prazo === 1 ? tt('dia') : tt('dias')])}</span>`
       : `<span class="font-semibold text-orange-300">${tt('Prazo terminou a {0} · há {1} {2}', [formatarData(pedido.dueDate), -prazo, prazo === -1 ? tt('dia') : tt('dias')])}</span>`;
@@ -4174,6 +4461,8 @@ function criarCartaoPedido(pedido) {
   const acoes = [];
   if (pedido.status === 'awaiting_confirmation') {
     acoes.push(botao('confirmar-envio', pedido.id, tt('Sim, enviei'), 'primary'), botao('nao-enviado', pedido.id, tt('Ainda não'), 'secondary'));
+  } else if (pedido.status === 'sent' && pedido.devolvidoEm) {
+    acoes.push(botao('enviar-novamente', pedido.id, tt('Corrigir o endereço e enviar'), 'primary'));
   } else if (pedido.status === 'sent') {
     acoes.push(botao('resposta', pedido.id, tt('Registar resposta'), 'primary'));
     if (prazo !== null && prazo < 0) {
@@ -4181,6 +4470,17 @@ function criarCartaoPedido(pedido) {
     }
   } else if (pedido.status === 'reply_received' && pedido.holdsData === null) {
     acoes.push(botao('resposta', pedido.id, tt('Registar o resultado'), 'primary'));
+  } else if (pedido.outcome === 'replied') {
+    if (pedido.sugestao && OUTCOMES[pedido.sugestao]) {
+      acoes.push(`<button data-action="confirmar-sugestao" data-id="${esc(pedido.id)}" type="button" class="rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink">${tt('Confirmar: {0}', [esc(OUTCOMES[pedido.sugestao].label)])}</button>`,
+        botao('resposta', pedido.id, tt('Outro resultado'), 'secondary'));
+    } else {
+      acoes.push(botao('resposta', pedido.id, tt('Indicar o resultado'), 'secondary'));
+    }
+    acoes.push(botao('reabrir-pedido', pedido.id, tt('Ainda não está resolvido'), 'ghost'));
+  }
+  if (pedido.gmailThreadId && (pedido.respostaVistaEm || pedido.recebidoEm || pedido.devolvidoEm || pedido.informacaoPedidaEm)) {
+    acoes.push(`<a href="${esc(urlDaConversa(pedido))}" target="_blank" rel="noopener" class="rounded-lg bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200">${tt('Abrir no Gmail')}</a>`);
   }
   if (balde === 'confirmado' && pedido.right !== 'erasure' && obterEmpresa(pedido.companyId)) {
     acoes.push(`<button data-action="pedido" data-id="${esc(pedido.companyId)}" data-right="erasure" data-account="${esc(pedido.contaEmail || '')}" type="button" class="rounded-lg bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-200">${tt('Pedir apagamento')}</button>`);
@@ -4194,16 +4494,28 @@ function criarCartaoPedido(pedido) {
         <p class="flex items-center gap-2 font-semibold"><span class="h-2 w-2 shrink-0 rounded-full ${balde ? BUCKETS[balde].dot : 'bg-slate-500'}"></span>${esc(pedido.companyName)} <span class="text-slate-500" title="${esc(setor.label)}">${icone(pedido.companySector || 'outros', 'h-3.5 w-3.5')}</span></p>
         <p class="mt-0.5 text-xs text-mist">${esc(direito.short)} · ${esc(direito.article)}</p>
       </div>
-      ${resultado || (['sent', 'awaiting_confirmation'].includes(pedido.status) && pedido.email ? `<button data-action="enviar-novamente" data-id="${esc(pedido.id)}" type="button" class="shrink-0 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-slate-500">${tt('Enviar novamente')}</button>` : '')}
+      ${resultado || (['sent', 'awaiting_confirmation'].includes(pedido.status) && pedido.email && !pedido.devolvidoEm ? `<button data-action="enviar-novamente" data-id="${esc(pedido.id)}" type="button" class="shrink-0 rounded-lg border border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 hover:border-slate-500">${tt('Enviar novamente')}</button>` : '')}
     </div>
     <div class="mt-3 flex flex-col gap-1 text-[11px] text-mist">
-      <span>${esc(STATUS_LABELS[pedido.status])}</span>
+      <span>${esc(rotuloDoEstado(pedido))}</span>
       ${pedido.sentAt ? `<span>${tt('Enviado a')} ${formatarData(pedido.sentAt)}${pedido.followUpAt ? tt(' · insistência a {0}', [formatarData(pedido.followUpAt)]) : ''}</span>` : ''}
       ${linhaPrazo}
-      ${pedido.replyAt && pedido.outcome !== 'no_reply' ? `<span>${tt('Resposta a')} ${formatarData(pedido.replyAt)}</span>` : ''}
+      ${pedido.replyAt && pedido.outcome !== 'no_reply' ? `<span>${tt('Resposta a')} ${formatarData(pedido.replyAt)}${pedido.respostaVistaEm ? ` · ${tt('vista no Gmail')}` : ''}</span>` : ''}
+      ${pedido.status === 'sent' && pedido.recebidoEm ? `<span class="text-slate-300">${tt('A empresa confirmou a receção a {0} (resposta automática). O prazo continua a contar.', [formatarData(pedido.recebidoEm)])}</span>` : ''}
+      ${pedido.status === 'sent' && pedido.devolvidoEm ? `<span class="font-semibold text-rose-200">${tt('O Gmail devolveu este pedido a {0}: o endereço {1} pode estar errado. Confirma-o na política de privacidade da empresa e envia de novo.', [formatarData(pedido.devolvidoEm), esc(pedido.email || '')])}</span>` : ''}
+      ${pedido.outcome === 'replied' && pedido.sugestao && OUTCOMES[pedido.sugestao] ? `<span class="text-slate-300">${tt('Concluído porque a empresa respondeu. Pelo início da resposta, parece que: {0}. Confirma ou corrige.', [`<strong class="text-slate-100">${esc(OUTCOMES[pedido.sugestao].label)}</strong>`])}</span>` : ''}
+      ${pedido.outcome === 'replied' && !pedido.sugestao ? `<span class="text-slate-300">${tt('Concluído porque a empresa respondeu. Se quiseres, indica o que respondeu; se só te pediu mais informação, carrega em «Ainda não está resolvido».')}</span>` : ''}
+      ${pedido.status === 'sent' && pedido.informacaoPedidaEm ? `<span class="font-semibold text-amber-200">${tt('A empresa pediu-te mais informação a {0} (por exemplo, uma prova de identidade). Responde-lhe no Gmail. O prazo continua a contar.', [formatarData(pedido.informacaoPedidaEm)])}</span>` : ''}
     </div>
     ${acoes.length ? `<div class="mt-3 flex flex-wrap gap-2">${acoes.join('')}</div>` : ''}
   </article>`;
+}
+
+// O que diz a linha de estado: distingue o que o Veto fez ou viu do que a pessoa indicou
+function rotuloDoEstado(pedido) {
+  if (pedido.status === 'sent' && pedido.via === 'veto' && pedido.gmailThreadId) return tt('Enviado pelo Veto');
+  if (pedido.outcome === 'replied') return tt('Resposta recebida (vista no Gmail)');
+  return STATUS_LABELS[pedido.status];
 }
 
 function botao(acao, id, texto, estilo) {
@@ -4317,8 +4629,6 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'saber-mais-teste': mostrarOQueEEnviado(); break;
     case 'alternar-estatisticas': if (estado.teste?.consentimento) sairDoTeste(); else entrarNoTeste(); break;
     case 'sair-teste': sairDoTeste(); break;
-    case 'nota': marcarNota(Number(alvo.dataset.value)); break;
-    case 'enviar-opiniao': enviarOpiniao(); break;
     case 'filtro-noticias': filtroNoticias = alvo.dataset.filter; renderNoticias(); break;
     case 'ver-casos':
       filtroNoticias = alvo.dataset.filter;
@@ -4342,6 +4652,8 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'resposta': registarResposta(id); break;
     case 'insistir': enviarInsistencia(id); break;
     case 'sem-resposta': aplicarResultado(id, 'no_reply'); break;
+    case 'reabrir-pedido': reabrirPedido(id); break;
+    case 'confirmar-sugestao': { const pedido = obterPedido(id); if (pedido?.sugestao) aplicarResultado(id, pedido.sugestao); break; }
     case 'apagar-tudo': confirmarApagarTudo(); break;
     case 'alternar-menu': alternarMenu(); break;
     case 'alternar-tema': alternarTema(); break;
@@ -4372,9 +4684,7 @@ function tratarAcaoClique(alvo, action, dados) {
       break;
     }
     case 'ativar-avisos': ativarAvisosNoDispositivo(); break;
-    case 'ativar-monitorizacao': ativarMonitorizacao(); break;
-    case 'desativar-monitorizacao': desativarMonitorizacao(); break;
-    case 'verificar-monitorizacao': verificarMonitorizacao(true); break;
+    case 'ver-respostas': verRespostasAgora(); break;
     default: break;
   }
 }
@@ -4497,7 +4807,7 @@ function apagarTodasAsReservas() {
 function esvaziarDadosDaConta() {
   CAMPOS_DA_CONTA.forEach((campo) => { delete estado[campo]; });
   Object.assign(estado, { empresas: [], pedidos: [], contas: [], contaSelecionada: 'todas', analisadoEm: null, demo: false });
-  monitorizacao = { ativa: false, frequencia: 'semanal', verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
+  monitorizacao = { verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };
   guardarMonitorizacao();
   // O que estava escolhido ou aberto era dos dados que saíram
   selecaoMapa = null;
@@ -4840,33 +5150,6 @@ function sairDoTeste() {
   guardarEstado();
   renderTeste();
   mostrarToast(tt('Estatísticas anónimas desligadas. Não enviamos mais nada.'));
-}
-
-function enviarOpiniao() {
-  const painel = document.getElementById('feedback-panel');
-  const nota = Number(painel.dataset.nota || 0);
-  const comentario = document.getElementById('feedback-text').value.trim().slice(0, 1000);
-  if (!nota && !comentario) {
-    mostrarToast(tt('Escolhe uma nota ou escreve um comentário.'));
-    return;
-  }
-  // A opinião é enviada porque a pessoa a escreveu e carregou em enviar, mesmo fora do teste.
-  porNaFila({ codigo: estado.teste?.codigo || 'sem-codigo', dispositivo: estado.teste?.dispositivo || '', evento: 'opiniao', detalhes: { nota, comentario, demo: estado.demo } });
-  document.getElementById('feedback-text').value = '';
-  painel.dataset.nota = '';
-  marcarNota(0);
-  document.getElementById('feedback-done').classList.remove('hidden');
-  mostrarToast(tt('Obrigado pela tua opinião!'));
-}
-
-function marcarNota(nota) {
-  document.getElementById('feedback-panel').dataset.nota = nota || '';
-  document.querySelectorAll('#feedback-stars [data-action="nota"]').forEach((botao) => {
-    const ativo = Number(botao.dataset.value) === nota;
-    botao.classList.toggle('bg-oliva', ativo);
-    botao.classList.toggle('text-ink', ativo);
-    botao.classList.toggle('border-oliva', ativo);
-  });
 }
 
 // Estado das estatísticas anónimas, na linha da secção de privacidade do Início

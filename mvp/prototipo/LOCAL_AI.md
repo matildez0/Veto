@@ -1,3 +1,5 @@
+> **Patch 08:** For the current V9 candidate and controlled Gmail comparison, follow [LOCAL_AI_GMAIL_TRIAL.md](LOCAL_AI_GMAIL_TRIAL.md). Older benchmark figures and experimental workflows below are historical; they are not a production approval.
+
 # Local AI classification (desktop-browser MVP)
 
 > **Audit notice (2026-11-30).** Figures such as 47/48 and 36/48 in this document describe the legacy 32- and 48-case sets. Those figures do **not** measure the language model: the evidence guard's keyword vocabulary alone scores 48/48 on the 48-case set with no model, and that set was used to tune the guard. Read `LOCAL_AI_AUDIT.md` and `ai-eval/README.md` for the current methodology, datasets and the real-scan gate. Until a frozen configuration passes independent validation, the local AI is disabled in real scans unless a developer opts in.

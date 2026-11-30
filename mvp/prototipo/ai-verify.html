@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Veto — V9 verifier experiment</title>
+<style>body{font:16px system-ui;background:#211923;color:#f4f0f5;max-width:1000px;margin:32px auto;padding:0 16px}a{color:#c2ea5d}button,input{font:inherit;margin:8px 0}button{padding:10px 16px}table{border-collapse:collapse;width:100%}td,th{padding:8px;text-align:left;border-bottom:1px solid #514554}progress{width:100%}pre{white-space:pre-wrap}section{overflow:auto}</style></head>
+<body><p><a href="ai-eval.html">Back to evaluation</a></p><h1>V9 semantic verification — development only</h1><p>Choose an existing single-run V9 JSON (dev-v3 or dev-v2). Only built-in fictional subjects are sent to the local model. No Gmail connection. The sealed holdout and other configurations are excluded.</p><input id="file" type="file" accept=".json,application/json"><br><button id="run">Run verification</button> <button id="download" disabled>Download verification JSON</button><progress id="progress" value="0" max="100"></progress><p id="status" role="status" aria-live="polite"></p><section id="report"></section>
+<script type="module">
+import { validateSource, runVerifier, scoreVerifier } from './local-llm-verifier-experiment.mjs?v=1';
+import { MODEL_ID, WEBLLM_VERSION } from './local-llm-core.mjs?v=10.0';
+const $=id=>document.getElementById(id); let result=null;
+$('run').onclick=async()=>{
+  $('run').disabled=true; $('download').disabled=true; $('report').replaceChildren(); result=null; $('progress').value=0;
+  let worker,engine;
+  try {
+    const file=$('file').files[0]; if(!file || file.size>2000000) throw Error('Choose a V9 JSON under 2 MB.');
+    const source=JSON.parse(await file.text()); await validateSource(source);
+    $('status').textContent='Loading local model…';
+    if(!navigator.gpu || !await navigator.gpu.requestAdapter()) throw Error('WebGPU unavailable.');
+    const {CreateWebWorkerMLCEngine}=await import('./vendor/webllm-0.2.89.mjs');
+    worker=new Worker(new URL('./local-llm-worker.js?v=11.0',import.meta.url),{type:'module'});
+    engine=await CreateWebWorkerMLCEngine(worker,MODEL_ID,{initProgressCallback:r=>{$('status').textContent=String(r.text||'Loading…');},logLevel:'WARN'});
+    result=await runVerifier(engine,source,(n,total)=>{$('progress').value=100*n/total;$('status').textContent=`Processed ${n}/${total} cases`;});
+    result.environment={userAgent:navigator.userAgent};
+    const report=await scoreVerifier(result);
+    const table=document.createElement('table');
+    function tr(cells,tag='td'){const row=document.createElement('tr');for(const s of cells){const c=document.createElement(tag);c.textContent=s;row.append(c);}table.append(row);}
+    const pct=v=>v==null?'n/a':`${(v*100).toFixed(1)}%`;
+    tr(['Approach','Accuracy','Precision','Coverage','Unknown FP','Invalid'],'th');
+    for(const [name,m] of [['Keywords',report.keyword],['V9 raw',report.model],['Guard 2.0',report.guard],['Semantic',report.semantic],['Hybrid (AND)',report.hybrid]]) tr([name,pct(m.accuracy),pct(m.suggestionPrecision),pct(m.coverage),pct(m.unknownFalsePositiveRate),m.invalidOutputs]);
+    $('report').append(table); $('status').textContent=`Finished: ${report.attempted} verifier requests, ${(report.verifierLatencyMs/1000).toFixed(1)} seconds recorded inference. Development only.`; $('download').disabled=false;
+  } catch(e){result=null;$('status').textContent=String(e.message||e);}
+  finally{try{await engine?.terminate?.();}catch{} worker?.terminate();$('run').disabled=false;}
+};
+$('download').onclick=()=>{if(!result)return;const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`veto-ai-verifier_${result.source.datasetId}_${new Date().toISOString().slice(0,10)}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+</script></body></html>

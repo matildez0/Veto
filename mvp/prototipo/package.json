@@ -1,0 +1,12 @@
+{
+  "name": "veto-prototype-optional-browser-tests",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Optional local browser checks; Veto and the Node unit tests do not require these dependencies.",
+  "scripts": {
+    "test:browser": "node tools/test-ai-trial-browser.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1"
+  }
+}

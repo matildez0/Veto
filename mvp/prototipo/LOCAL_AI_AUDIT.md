@@ -1,3 +1,5 @@
+> **Patch 08:** For the current V9 candidate and controlled Gmail comparison, follow [LOCAL_AI_GMAIL_TRIAL.md](LOCAL_AI_GMAIL_TRIAL.md). Older benchmark figures and experimental workflows below are historical; they are not a production approval.
+
 # Local AI layer: audit and hardening (guard-2.0, config v9)
 
 Scope: desktop browser only; the third detection layer (Qwen3.5 2B + evidence guard).

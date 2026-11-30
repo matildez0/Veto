@@ -1,3 +1,5 @@
+> **Patch 08:** For the current V9 candidate and controlled Gmail comparison, follow [LOCAL_AI_GMAIL_TRIAL.md](LOCAL_AI_GMAIL_TRIAL.md). Older benchmark figures and experimental workflows below are historical; they are not a production approval.
+
 ## Backend Supabase e Stripe
 
 A configuração de produção do Veto+ está em [`../../supabase/README.md`](../../supabase/README.md).
@@ -11,10 +13,10 @@ deve decidir se um plano está pago.
 
 ## Login Google em desenvolvimento local
 
-O cliente OAuth usado atualmente no `app.js` é:
+Confirma o valor ativo de `GOOGLE_CLIENT_ID` no `app.js` (o ID público, não um segredo). Nesta versão é:
 
 ```text
-937297986746-k81vu89sv318tkvmv6ev8e2ht7dt3r82.apps.googleusercontent.com
+788465290091-1499vipmp7l7fv0t9oguigev9mlptibq.apps.googleusercontent.com
 ```
 
 Para testar o scan localmente, na Google Cloud Console abre **APIs e serviços → Credenciais**, edita esse cliente OAuth do tipo **Aplicação Web** e adiciona em **Origens JavaScript autorizadas**:

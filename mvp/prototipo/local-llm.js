@@ -10,14 +10,13 @@ import {
   WEBLLM_VERSION,
   RELIABILITY,
   createReviewSuggestion
-} from './local-llm-core.mjs?v=9.0';
-import { GUARD_VERSION, DEFAULT_GUARD_OPTIONS } from './local-llm-guard.mjs?v=9.0';
-import { CLASSIFIER_CONFIGS, DEFAULT_CONFIG_ID, getConfig } from './local-llm-config.mjs?v=9.0';
-import { runClassification } from './local-llm-pipeline.mjs?v=9.0';
+} from './local-llm-core.mjs?v=11.0';
+import { GUARD_VERSION, DEFAULT_GUARD_OPTIONS } from './local-llm-guard.mjs?v=11.0';
+import { CLASSIFIER_CONFIGS, DEFAULT_CONFIG_ID, getConfig } from './local-llm-config.mjs?v=11.0';
+import { runClassification } from './local-llm-pipeline.mjs?v=11.0';
+import { createManagedRuntime, runtimeError } from './local-llm-runtime.mjs?v=11.0';
 
-let worker = null;
-let engine = null;
-let enginePromise = null;
+let createWorkerEngine = null;
 
 function formatProgress(report) {
   const progress = Number(report?.progress);
@@ -30,82 +29,85 @@ function formatProgress(report) {
   return { phase: 'download', percent, text: String(text) };
 }
 
-async function createEngine(onProgress = () => {}) {
-  if (engine) return engine;
-  if (enginePromise) return enginePromise;
-
-  enginePromise = (async () => {
+const runtime = createManagedRuntime({
+  async prepare() {
     if (!navigator.gpu) throw new Error('WEBGPU_UNAVAILABLE');
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) throw new Error('WEBGPU_ADAPTER_UNAVAILABLE');
-
     try {
       if (navigator.storage?.persist) await navigator.storage.persist();
     } catch { /* Persistent storage is optional. */ }
-
-    const { CreateWebWorkerMLCEngine } = await import(
-      `https://esm.run/@mlc-ai/web-llm@${WEBLLM_VERSION}`
-    );
-    worker = new Worker(new URL('./local-llm-worker.js?v=9.0', import.meta.url), {
-      type: 'module',
-      name: 'veto-local-llm'
+    try {
+      const module = await import('./vendor/webllm-0.2.89.mjs');
+      createWorkerEngine = module.CreateWebWorkerMLCEngine;
+      if (typeof createWorkerEngine !== 'function') throw new Error('Invalid runtime');
+    } catch {
+      throw runtimeError('RuntimeSetupError', 'LOCAL_AI_RUNTIME_SETUP_REQUIRED');
+    }
+  },
+  createWorker() {
+    return new Worker(new URL('./local-llm-worker.js?v=11.0', import.meta.url), {
+      type: 'module', name: 'veto-local-llm'
     });
-    const loadedEngine = await CreateWebWorkerMLCEngine(worker, MODEL_ID, {
+  },
+  createEngine(worker, onProgress) {
+    return createWorkerEngine(worker, MODEL_ID, {
       initProgressCallback: (report) => onProgress(formatProgress(report)),
       logLevel: 'WARN'
     });
-    engine = loadedEngine;
-    return engine;
-  })();
-
-  try {
-    return await enginePromise;
-  } catch (error) {
-    worker?.terminate();
-    worker = null;
-    engine = null;
-    enginePromise = null;
-    throw error;
   }
-}
+});
 
 async function classify(companies, onProgress = () => {}, options = {}) {
   const includeDiagnostics = options?.diagnostics === true;
   if (!Array.isArray(companies) || companies.length === 0) {
     return includeDiagnostics ? { results: [], diagnostics: [] } : [];
   }
-  const activeEngine = await createEngine(onProgress);
+  // Validate configuration before loading any model or runtime.
   const config = getConfig(options?.configId || DEFAULT_CONFIG_ID);
-  const { results, diagnostics, configId } = await runClassification(activeEngine, companies, {
-    config,
-    guardOptions: options?.guardOptions || DEFAULT_GUARD_OPTIONS,
-    onProgress
-  });
-  return includeDiagnostics ? { results, diagnostics, configId } : results;
+  return runtime.run(async (activeEngine, signal) => {
+    const { results, diagnostics, configId } = await runClassification(activeEngine, companies, {
+      config,
+      guardOptions: options?.guardOptions || DEFAULT_GUARD_OPTIONS,
+      signal,
+      onProgress: (report) => { if (!signal.aborted) onProgress(report); },
+      onRecord: options?.onRecord,
+      includeDiagnostics
+    });
+    return includeDiagnostics ? { results, diagnostics, configId } : results;
+  }, { ...options, onProgress });
 }
 
 async function classifyWithDiagnostics(companies, onProgress = () => {}, options = {}) {
   return classify(companies, onProgress, { ...options, diagnostics: true });
 }
 
-async function checkSupport() {
+async function checkSupport(options = {}) {
   if (!navigator.gpu) return { supported: false, reason: 'webgpu-unavailable' };
+  if (options.signal?.aborted) return { supported: false, reason: 'cancelled' };
+  let timer;
+  let abort;
   try {
-    const adapter = await navigator.gpu.requestAdapter();
+    const deadline = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(runtimeError('TimeoutError', 'WEBGPU_CHECK_TIMEOUT')), 10000);
+      abort = () => reject(runtimeError('AbortError', 'LOCAL_AI_CANCELLED'));
+      options.signal?.addEventListener('abort', abort, { once: true });
+    });
+    const adapter = await Promise.race([navigator.gpu.requestAdapter(), deadline]);
     if (!adapter) return { supported: false, reason: 'no-compatible-gpu' };
     const info = adapter.info || {};
     return { supported: true, backend: 'webgpu', adapter: { vendor: info.vendor || '', architecture: info.architecture || '' } };
   } catch {
     return { supported: false, reason: 'gpu-check-failed' };
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', abort);
   }
 }
 
 async function dispose() {
-  try { if (engine?.terminate) await engine.terminate(); } catch { /* Worker may already be gone. */ }
-  worker?.terminate();
-  worker = null;
-  engine = null;
-  enginePromise = null;
+  // Terminate locally. Never await an RPC reply from a failed worker.
+  runtime.dispose();
 }
 
 export const VetoLocalModel = Object.freeze({
@@ -116,6 +118,7 @@ export const VetoLocalModel = Object.freeze({
     downloadMB: MODEL_DOWNLOAD_MB,
     estimatedVramMB: ESTIMATED_VRAM_MB,
     runtimeVersion: WEBLLM_VERSION,
+    runtimeSource: 'self-hosted',
     guardVersion: GUARD_VERSION,
     defaultConfigId: DEFAULT_CONFIG_ID,
     configIds: Object.freeze(Object.keys(CLASSIFIER_CONFIGS))
@@ -128,4 +131,4 @@ export const VetoLocalModel = Object.freeze({
   dispose
 });
 
-window.VetoLocalModel = VetoLocalModel;
+if (typeof window !== 'undefined') window.VetoLocalModel = VetoLocalModel;

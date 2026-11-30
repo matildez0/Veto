@@ -380,7 +380,7 @@ const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.25';
+const VERSAO_APP = '1.27';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -950,6 +950,8 @@ function ligarGmail(opcoes = {}) {
   status.classList.add('hidden');
   registo.comecar();
   registo.passo('login', tt('A abrir o login do Google'));
+  // Discard any previous trial before a fresh Gmail credential is obtained.
+  window.VetoAITrial?.beforeConnect?.();
   const tokenClient = google.accounts.oauth2.initTokenClient({
     client_id: clientId,
     scope: GMAIL_READ_SCOPE,
@@ -976,12 +978,15 @@ function ligarGmail(opcoes = {}) {
         .catch((error) => {
           mostrarProgresso(null);
           registo.erro(tt('Não foi possível ler o Gmail: {0}', [error.message]));
+          window.VetoAITrial?.scanFailed?.(contextoAnalise.id);
         })
         .finally(() => {
           repor(button);
           if (analiseEmCurso?.id === contextoAnalise.id) analiseEmCurso = null;
           // Ligação por análise: o acesso é revogado assim que a análise termina.
           acessoGmail.revogar((confirmado) => {
+            // Inference/review is separate from the completed Gmail scan.
+            window.VetoAITrial?.releaseGmail?.(confirmado, contextoAnalise.id);
             if (confirmado) registo.feito('revogar', tt('Acesso ao Gmail cancelado'));
             else registo.aviso('revogar', tt('Não foi possível confirmar o cancelamento do acesso ao Gmail. Podes revogá-lo em myaccount.google.com/permissions.'));
           });
@@ -1070,6 +1075,8 @@ function adicionarAmostraIA(amostras, texto, data, limite = 8) {
 }
 
 async function analisarCabecalhos(accessToken, contextoAnalise) {
+  const inicioAnalise = performance.now();
+  const ensaioIA = window.VetoAITrial?.beginScan?.(contextoAnalise.id) === true;
   mostrarProgresso(0);
   gastosGmail.length = 0;
   // O endereço da conta serve para abrir o Gmail na conta certa ao enviar pedidos (fica só neste dispositivo).
@@ -1174,12 +1181,45 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
   // Terceira camada: só analisa empresas cuja relação continuou desconhecida
   // depois do catálogo e das regras. Se WebGPU/IA não estiver disponível,
   // o scan continua normalmente com as duas primeiras camadas.
-  await classificarPendentesComIA(agregados);
+  // An armed comparison captures a genuine no-AI result from THIS scan.
+  // It bypasses even the old experimental flag; AI runs only after blind labels
+  // have been saved and Gmail revocation is confirmed.
+  if (!ensaioIA) await classificarPendentesComIA(agregados);
 
   const encontradas = agregados.map(criarEmpresaLocal);
   estado.emailsAnalisados = messages.length;
   if (!contextoAnalise.email) throw new Error(tt('Não foi possível identificar a conta Gmail analisada.'));
   substituirEmpresas(encontradas, false, contextoAnalise.email);
+  if (ensaioIA) {
+    try {
+      const baselineRows = encontradas.map(({ id, kind, evidence }) => ({ id, kind, evidence }));
+      window.VetoAITrial.capture({
+        scanId: contextoAnalise.id,
+        source: 'gmail-snapshot',
+        baselineRows,
+        // Same deterministic sample used by the normal third layer. No bodies,
+        // full addresses, Gmail IDs, unsubscribe URLs or OAuth token cross here.
+        candidates: agregados.filter((empresa) => empresa.kind === 'unknown').map((empresa) => ({
+          id: empresa.domain,
+          senderName: empresa.aiSenderSamples?.[0]?.texto || '',
+          domain: empresa.domain || '',
+          emailCount: empresa.totalRecebidos || empresa.count || 0,
+          recentCount: empresa.recentCount || 0,
+          firstDate: empresa.firstDate || null,
+          lastDate: empresa.lastDate || null,
+          subjects: (empresa.aiSubjectSamples || []).map((amostra) => amostra.texto)
+        })),
+        baselineMs: Math.round(performance.now() - inicioAnalise),
+        getCurrentBaseline: () => (contasAtivas().find((conta) =>
+          conta.email?.toLowerCase() === contextoAnalise.email.toLowerCase()
+        )?.empresas || []).map(({ id, kind, evidence }) => ({ id, kind, evidence }))
+      });
+      registo.feito('ia', tt('Comparação preparada. Revê os casos e executa a IA depois de terminar o acesso ao Gmail.'));
+    } catch (erro) {
+      window.VetoAITrial?.scanFailed?.(contextoAnalise.id);
+      registo.aviso('ia', tt('Não foi possível preparar a comparação. Os resultados da análise sem IA foram guardados.'));
+    }
+  }
   mostrarProgresso(null);
   const areas = new Set(encontradas.map((empresa) => empresa.sector)).size;
   registo.feito('fim', tt('Análise concluída: {0} {1} em {2} {3}', [encontradas.length, plural(encontradas.length, tt('empresa'), tt('empresas')), areas, plural(areas, tt('área'), tt('áreas'))]));
@@ -1797,6 +1837,7 @@ function removerConta(email) {
 }
 
 function apagarDadosDaConta(email) {
+  window.VetoAITrial?.clear?.('account-cleared');
   const plano = planoDeRemocao(email);
   if (!plano) return;
   const { conta, restantes, pedidos } = plano;
@@ -4627,6 +4668,7 @@ function limparExemplo() {
 }
 
 function limparTudo() {
+  window.VetoAITrial?.clear?.('account-cleared');
   const { teste, filaEnvio, enviadosTotal, decisaoTeste } = estado;
   estado = { empresas: [], pedidos: [], contas: [], contaSelecionada: 'todas', analisadoEm: null, demo: false, teste, filaEnvio, enviadosTotal, decisaoTeste };
   limparMonitorizacaoDeContaRemovida([]);
@@ -4709,6 +4751,7 @@ function apagarTodasAsReservas() {
 
 // Deixa as páginas sem dados da conta e mantém o que é do dispositivo
 function esvaziarDadosDaConta() {
+  window.VetoAITrial?.clear?.('account-cleared');
   CAMPOS_DA_CONTA.forEach((campo) => { delete estado[campo]; });
   Object.assign(estado, { empresas: [], pedidos: [], contas: [], contaSelecionada: 'todas', analisadoEm: null, demo: false });
   monitorizacao = { ativa: false, frequencia: 'semanal', verificadaEm: null, empresasConhecidas: [], noticiasConhecidas: [], novasEmpresas: [], novasNoticias: [] };

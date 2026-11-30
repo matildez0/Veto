@@ -68,38 +68,52 @@ export async function runClassification(engine, companies, options = {}) {
   const config = options.config || getConfig();
   const guardOptions = options.guardOptions || DEFAULT_GUARD_OPTIONS;
   const onProgress = typeof options.onProgress === 'function' ? options.onProgress : () => {};
+  const onRecord = typeof options.onRecord === 'function' ? options.onRecord : () => {};
+  const includeDiagnostics = options.includeDiagnostics !== false;
+  const checkCancelled = () => {
+    if (options.signal?.aborted) throw options.signal.reason || new DOMException('Cancelled', 'AbortError');
+  };
   const prepared = (Array.isArray(companies) ? companies : []).map(prepareCompanyClassificationInput);
   const results = [];
   const diagnostics = [];
   let consecutiveErrors = 0;
 
   for (let index = 0; index < prepared.length; index += 1) {
+    checkCancelled();
     const company = prepared[index];
+    let completedDiagnostic;
+    let fatalError;
     if (!company.subjects.length) {
       results.push({ ...baseRecord(company), modelOutputStatus: 'not_attempted' });
-      diagnostics.push({ id: company.id, status: 'not_attempted', rawResponse: '', latencyMs: 0, message: 'No sanitised subject lines were available for this sender.' });
+      completedDiagnostic = { id: company.id, status: 'not_attempted', latencyMs: 0 };
+      if (includeDiagnostics) diagnostics.push({ ...completedDiagnostic, rawResponse: '', message: 'No sanitised subject lines were available for this sender.' });
     } else {
       const started = globalThis.performance?.now?.() ?? Date.now();
       let content = '';
       let error = '';
       try {
         const response = await engine.chat.completions.create(buildChatRequest(config, company));
+        checkCancelled();
         content = response?.choices?.[0]?.message?.content || '';
         consecutiveErrors = 0;
       } catch (caught) {
+        checkCancelled();
+        if (['AbortError', 'TimeoutError'].includes(caught?.name)) throw caught;
         error = caught?.name || 'EngineError';
         consecutiveErrors += 1;
-        if (consecutiveErrors >= MAX_CONSECUTIVE_ENGINE_ERRORS) throw caught;
+        if (consecutiveErrors >= MAX_CONSECUTIVE_ENGINE_ERRORS) fatalError = caught;
       }
       const latencyMs = Math.round((globalThis.performance?.now?.() ?? Date.now()) - started);
 
       if (error) {
         results.push({ ...baseRecord(company), modelOutputStatus: 'engine_error' });
-        diagnostics.push({ id: company.id, status: 'engine_error', rawResponse: '', latencyMs, message: error });
+        completedDiagnostic = { id: company.id, status: 'engine_error', latencyMs };
+        if (includeDiagnostics) diagnostics.push({ ...completedDiagnostic, rawResponse: '', message: error });
       } else {
         const record = finalizeModelOutput(content, company, guardOptions);
         results.push(record);
-        diagnostics.push({
+        completedDiagnostic = { id: company.id, status: record.modelOutputStatus, latencyMs };
+        if (includeDiagnostics) diagnostics.push({
           id: company.id,
           status: record.modelOutputStatus,
           evidence: record.evidence,
@@ -112,7 +126,12 @@ export async function runClassification(engine, companies, options = {}) {
         });
       }
     }
+    checkCancelled();
+    // The real-mail trial receives structured results and timing, never generations.
+    // A copy prevents consumers from mutating the returned pipeline records.
+    onRecord(structuredClone(results.at(-1)), { ...completedDiagnostic });
     onProgress({ phase: 'classify', current: index + 1, total: prepared.length, percent: Math.round(((index + 1) / prepared.length) * 100) });
+    if (fatalError) throw fatalError;
   }
   return { results, diagnostics, configId: config.id };
 }

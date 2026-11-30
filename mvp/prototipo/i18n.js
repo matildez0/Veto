@@ -77,6 +77,8 @@ const TRANSLATIONS = {
 
 // Texto em português → inglês (usado por tt() e por data-t)
 const PHRASES_EN = {
+  'Comparação preparada. Revê os casos e executa a IA depois de terminar o acesso ao Gmail.': 'Comparison prepared. Review the cases and run AI after Gmail access has ended.',
+  'Não foi possível preparar a comparação. Os resultados da análise sem IA foram guardados.': 'Could not prepare the comparison. The no-AI scan results were saved.',
   "ou": "or",
   "Veto: a tua pegada, sob controlo": "Veto: your footprint, under control",
   "em áreas sensíveis": "in sensitive areas",
@@ -1069,4 +1071,4 @@ initLanguageToggle();
 if (state.lang !== 'pt') applyLanguage();
 document.addEventListener('DOMContentLoaded', () => { initLanguageToggle(); applyLanguage(); });
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.7' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.8' });

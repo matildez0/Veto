@@ -1,0 +1,21 @@
+{
+  "schema": "veto-local-ai-runtime/1",
+  "package": "@mlc-ai/web-llm",
+  "version": "0.2.89",
+  "tarball": "https://registry.npmjs.org/@mlc-ai/web-llm/-/web-llm-0.2.89.tgz",
+  "integrity": "sha512-DfWwDED9Lrdh3IspBvDiJypGqQ4KVrjz1FYNQc9fqNOyetpk8QvWj75mld8aEaGGWfU1/83yNZw5vFI6599Fxg==",
+  "files": [
+    {
+      "source": "package/lib/index.js",
+      "destination": "webllm-0.2.89.mjs",
+      "sha256": "2655840c7eb90cd8b310a3e3394a91fae30d20012fd8274e9291d688e88325b5",
+      "bytes": 6822309
+    },
+    {
+      "source": "package/LICENSE",
+      "destination": "LICENSE.webllm-0.2.89.txt",
+      "sha256": "87935f332472db09253871326ef23d5d6a45f4fd2e6c96772f72052866dfab0d",
+      "bytes": 11726
+    }
+  ]
+}

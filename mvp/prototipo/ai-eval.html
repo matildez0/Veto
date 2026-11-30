@@ -30,12 +30,12 @@
   </style>
 </head>
 <body>
-  <p><a href="index.html">← Voltar ao Veto</a> · <a href="ai-benchmark.html">benchmark legado</a> · <a href="ai-holdout.html">regressão legada (48)</a></p>
+  <p><a href="ai-scan-trial.html">ensaio da comparação Gmail (fictício)</a> · <a href="index.html">← Voltar ao Veto</a> · <a href="ai-verify.html">verificação semântica V9 (DEV)</a> · <a href="ai-benchmark.html">benchmark legado</a> · <a href="ai-holdout.html">regressão legada (48)</a></p>
   <h1>Avaliação da IA local — v2</h1>
   <p>Executa o classificador num conjunto de dados fictício, regista as <strong>respostas em bruto do modelo</strong> e exporta um ficheiro JSON. A análise completa (modelo isolado, palavras-chave isoladas e modelo + guarda) faz-se depois offline, com <code>node mvp/prototipo/tools/ai-eval.mjs</code>.</p>
 
   <section class="panel notice">
-    <strong>Protocolo.</strong> 1) Corre <code>dev-v2</code> com cada configuração. 2) Escolhe e congela uma configuração. 3) Só então corre <code>holdout-v2</code>, <em>uma vez</em>. Os resultados do holdout nunca servem para mudar prompts, palavras-chave, políticas ou limiares. Nenhum destes conjuntos contém emails reais.
+    <strong>Protocolo.</strong> 1) Corre <code>dev-v2</code> com cada configuração; usa <code>dev-v3</code> para avaliar paráfrases e casos difíceis. 2) Escolhe e congela uma configuração. 3) Só então corre <code>holdout-v2</code>, <em>uma vez</em>. Os resultados do holdout nunca servem para mudar prompts, palavras-chave, políticas ou limiares. Nenhum destes conjuntos contém emails reais.
   </section>
 
   <section class="panel">
@@ -57,11 +57,11 @@
   </section>
 
   <script type="module">
-    import { VetoLocalModel } from './local-llm.js?v=9.0';
-    import { DATASETS } from './ai-eval/index.mjs?v=9.0';
-    import { CLASSIFIER_CONFIGS, getConfig } from './local-llm-config.mjs?v=9.0';
-    import { scoreRun, reproducibility } from './local-llm-eval.mjs?v=9.0';
-    import { canonicalJson, sha256Hex } from './local-llm-hash.mjs?v=9.0';
+    import { VetoLocalModel } from './local-llm.js?v=11.0';
+    import { DATASETS } from './ai-eval/index.mjs?v=10.0';
+    import { CLASSIFIER_CONFIGS, getConfig } from './local-llm-config.mjs?v=10.0';
+    import { scoreRun, reproducibility } from './local-llm-eval.mjs?v=10.0';
+    import { canonicalJson, sha256Hex } from './local-llm-hash.mjs?v=10.0';
 
     const $ = (id) => document.getElementById(id);
     const datasetSelect = $('dataset'), configSelect = $('config'), runButton = $('run');
@@ -71,6 +71,7 @@
     for (const id of Object.keys(CLASSIFIER_CONFIGS)) configSelect.add(new Option(id, id));
     configSelect.add(new Option('(todas as configurações, uma a seguir à outra)', '__all__'));
     datasetSelect.value = 'dev-v2';
+    configSelect.value = 'v9-compact';
 
     function refreshControls() {
       const id = datasetSelect.value;

@@ -10,3 +10,6 @@ supabase/.temp/
 # Local tooling and logs
 .supabase/
 *.log
+
+# Optional desktop-browser test tooling
+mvp/prototipo/node_modules/

@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs';
 import { runClassification, finalizeModelOutput, MAX_CONSECUTIVE_ENGINE_ERRORS } from '../local-llm-pipeline.mjs';
 import {
   CLASSIFIER_CONFIGS, DEFAULT_CONFIG_ID, getConfig, buildChatRequest, buildResponseSchema,
-  PROMPT_LEGACY_V8, PROMPT_LEGACY_V8_SHA256, PROMPT_COMPACT_V9, FEW_SHOT_V9
+  PROMPT_LEGACY_V8, PROMPT_LEGACY_V8_SHA256, PROMPT_COMPACT_V9, FEW_SHOT_V9, PROMPT_SEMANTIC_V10
 } from '../local-llm-config.mjs';
 import { prepareCompanyClassificationInput, ALLOWED_EVIDENCE, RELIABILITY, sanitizeTextForModel } from '../local-llm-core.mjs';
-import { sha256Hex } from '../local-llm-hash.mjs';
+import { canonicalJson, sha256Hex } from '../local-llm-hash.mjs';
 
 /** A mock engine: returns canned text chosen by a function of the user message. */
 function mockEngine(decide, log = []) {
@@ -43,7 +43,7 @@ test('baseline request reproduces the pre-audit request shape exactly', () => {
 });
 
 test('thinking is disabled where WebLLM 0.2.89 actually reads it (extra_body), not at top level', () => {
-  for (const id of ['v8-thinking-fixed', 'v9-compact']) {
+  for (const id of ['v8-thinking-fixed', 'v9-compact', 'v10-semantic']) {
     const request = buildChatRequest(getConfig(id), prepareCompanyClassificationInput(company()));
     assert.deepEqual(request.extra_body, { enable_thinking: false }, id);
     assert.equal(request.enable_thinking, undefined, id);
@@ -65,6 +65,42 @@ test('v9 candidate numbers subjects explicitly and carries leak-checked few-shot
     assert.ok(ALLOWED_EVIDENCE.includes(parsed.evidence));
   }
   assert.match(PROMPT_COMPACT_V9, /account, then order or payment, then newsletter/);
+});
+
+test('V10 changes only the system prompt compared with V9', async () => {
+  const prepared = prepareCompanyClassificationInput(company());
+  const v9 = buildChatRequest(getConfig('v9-compact'), prepared);
+  const v10 = buildChatRequest(getConfig('v10-semantic'), prepared);
+  assert.notEqual(v10.messages[0].content, v9.messages[0].content);
+  assert.equal(v10.messages[0].content, PROMPT_SEMANTIC_V10);
+  assert.equal(await sha256Hex(PROMPT_SEMANTIC_V10), 'b894a8b69a8923e6a88c0353d200504273ee79fb065d210f9242af3fe91a4dba');
+  assert.deepEqual({ ...v10, messages: [v9.messages[0], ...v10.messages.slice(1)] }, v9);
+  assert.equal(RELIABILITY.validatedForRealScans, false);
+});
+
+test('previous request configurations are unchanged from patch 05', async () => {
+  const fixture = { senderName: 'Fixture', domain: 'fixture.example', emailCount: 4, recentCount: 2, activitySpanDays: 30, subjects: ['A neutral fixture subject', 'Another subject'] };
+  const expected = {
+    'baseline-v8': '6b9505e59dabe074cdf838d8eccac2c4c5c0a5087b7f943ac3bda6ea1f9a80c4',
+    'v8-thinking-fixed': 'eae1971fe0df0ecbadfe88445f095c9acb0fe7d586e9f499ee4864d5c4339b65',
+    'v9-compact': '0bd5fc4cdf0e31c7a71cf00475ecee280bffd6193782567635b2da2365c49b02'
+  };
+  for (const [id, hash] of Object.entries(expected)) {
+    assert.equal(await sha256Hex(canonicalJson(buildChatRequest(getConfig(id), fixture))), hash, id);
+  }
+});
+
+test('V10 uses the same parser and evidence guard as V9', async () => {
+  const inputs = [company({ id: 'a' }), company({ id: 'b', subjects: ['Doors open at seven'] })];
+  const log = [];
+  const engine = mockEngine(() => answer('account_access_or_profile', [0]), log);
+  const v9 = await runClassification(engine, inputs, { config: getConfig('v9-compact') });
+  const v10 = await runClassification(engine, inputs, { config: getConfig('v10-semantic') });
+  assert.deepEqual(v10.results, v9.results);
+  assert.equal(v10.results[0].kind, 'likely_account');
+  assert.equal(v10.results[1].kind, 'unknown');
+  assert.equal(v10.results[1].modelKind, 'likely_account');
+  assert.equal(log[2].messages[0].content, PROMPT_SEMANTIC_V10);
 });
 
 test('response schema is derived from ALLOWED_EVIDENCE (single source of truth)', () => {

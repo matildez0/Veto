@@ -32,6 +32,14 @@ jobs:
           node --check mvp/prototipo/local-llm-config.mjs
           node --check mvp/prototipo/local-llm-pipeline.mjs
           node --check mvp/prototipo/local-llm-eval.mjs
+          node --check mvp/prototipo/local-llm-runtime.mjs
+          node --check mvp/prototipo/local-ai-trial.mjs
+          node --check mvp/prototipo/local-ai-trial-ui.mjs
+          node --check mvp/prototipo/local-ai-trial-report.mjs
+          node --check mvp/prototipo/ai-scan-trial.mjs
+          node --check mvp/prototipo/tools/setup-local-ai-runtime.mjs
+          node --check mvp/prototipo/tools/ai-trial-report.mjs
+          node --check mvp/prototipo/tools/test-ai-trial-browser.mjs
       - name: Sealed datasets unchanged
         run: node mvp/prototipo/tools/ai-seal.mjs --verify
       - name: Local AI helper tests

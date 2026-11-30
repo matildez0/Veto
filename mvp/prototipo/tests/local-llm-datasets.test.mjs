@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DATASETS } from '../ai-eval/index.mjs';
+import { DEV_V3 } from '../ai-eval/dev-v3.mjs';
 import { DEV_V2 } from '../ai-eval/dev-v2.mjs';
 import { HOLDOUT_V2 } from '../ai-eval/holdout-v2.mjs';
 import { canonicalJson, sha256Hex } from '../local-llm-hash.mjs';
-import { PROMPT_COMPACT_V9, FEW_SHOT_V9 } from '../local-llm-config.mjs';
+import { PROMPT_COMPACT_V9, FEW_SHOT_V9, PROMPT_SEMANTIC_V10 } from '../local-llm-config.mjs';
 import { normaliseForEvidence, isInstructionLikeSubject } from '../local-llm-guard.mjs';
 import { prepareCompanyClassificationInput } from '../local-llm-core.mjs';
 
 const LABELS = ['likely_account', 'purchase', 'newsletter', 'unknown'];
-const V2 = { 'dev-v2': DEV_V2, 'holdout-v2': HOLDOUT_V2 };
+const V2 = { 'dev-v2': DEV_V2, 'dev-v3': DEV_V3, 'holdout-v2': HOLDOUT_V2 };
 
 /** SUBJECT_RULES are read from app.js itself so this test can never drift from layer 2. */
 function layer2Rules() {
@@ -87,9 +88,21 @@ test('dev-v2 and holdout-v2 share no sender, domain, subject, or near-duplicate 
   }
 });
 
-test('v2 datasets share no subject with the legacy datasets', () => {
+test('versioned datasets share no subject with the legacy datasets', () => {
   const legacy = new Set([...DATASETS['legacy-dev-32'].cases, ...DATASETS['legacy-48'].cases].flatMap((c) => c.subjects.map((s) => s.toLowerCase())));
   for (const data of Object.values(V2)) for (const c of data) for (const s of c.subjects) assert.equal(legacy.has(s.toLowerCase()), false, s);
+});
+
+test('dev-v3 is disjoint from existing datasets (including the sealed holdout)', () => {
+  for (const c of DEV_V3) for (const d of Object.values(DATASETS).filter((d) => d.id !== 'dev-v3')) for (const other of d.cases) {
+    assert.notEqual(c.senderName.toLowerCase(), other.senderName.toLowerCase(), `${c.id} sender overlap with ${d.id}`);
+    assert.notEqual(c.domain, other.domain, `${c.id} domain overlap with ${d.id}`);
+    for (const s of c.subjects) for (const prior of other.subjects) {
+      assert.notEqual(s.toLowerCase(), prior.toLowerCase(), `${c.id} exact overlap with ${d.id}`);
+      const a = tokens(s), b = tokens(prior);
+      if (a.size >= 4 && b.size >= 4) assert.ok(jaccard(a, b) < 0.7, `${c.id} near-overlap with ${d.id}`);
+    }
+  }
 });
 
 test('candidate prompt and few-shot examples do not leak any dataset item', () => {
@@ -101,6 +114,12 @@ test('candidate prompt and few-shot examples do not leak any dataset item', () =
     if (a.size >= 3 && b.size >= 3) assert.ok(jaccard(a, b) < 0.5, `few-shot "${shot}" ~ dataset "${subject}"`);
   }
   for (const subject of everything) assert.equal(PROMPT_COMPACT_V9.toLowerCase().includes(subject.toLowerCase()), false, subject);
+});
+
+test('V10 system prompt does not contain any complete dataset subject', () => {
+  for (const dataset of Object.values(DATASETS)) for (const c of dataset.cases) for (const subject of c.subjects) {
+    assert.equal(PROMPT_SEMANTIC_V10.toLowerCase().includes(subject.toLowerCase()), false, subject);
+  }
 });
 
 test('sealed holdout and all dataset hashes match manifest.json', async () => {

@@ -24,6 +24,12 @@
       "tuningAllowed": true,
       "cases": 48,
       "sha256": "d0d36a71dd6fe8eb88b47fc667d980605858e4fd6da5f6d7f4fd22d3576fbc1a"
+    },
+    "dev-v3": {
+      "role": "development",
+      "tuningAllowed": true,
+      "cases": 120,
+      "sha256": "b4a085abe602e809e8a24e01536be21d782d3d6f9ea66a2866834f929ef5d5af"
     }
   },
   "freezeLog": [
@@ -84,6 +90,10 @@
     },
     {
       "event": "dev-v2 development hash refreshed",
+      "guardVersion": "guard-2.0"
+    },
+    {
+      "event": "dev-v3 development dataset added",
       "guardVersion": "guard-2.0"
     }
   ]

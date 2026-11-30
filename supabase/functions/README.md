@@ -153,7 +153,11 @@ No Stripe, copia:
 - **Developers → API keys → Secret key** para `STRIPE_SECRET_KEY`;
 - o **Signing secret** do endpoint webhook para `STRIPE_WEBHOOK_SECRET`.
 
-Para desenvolvimento local, o `APP_URL` é `http://localhost:8000`.
+O `APP_URL` lista os sites onde a app corre, separados por vírgulas (só a origem, sem pasta). O Stripe só devolve a pessoa a um destes sites depois de pagar. Para desenvolvimento local e para o site publicado:
+
+```text
+APP_URL="http://localhost:8000,https://matildez0.github.io"
+```
 
 ```powershell
 npx.cmd supabase secrets set `
@@ -161,7 +165,7 @@ npx.cmd supabase secrets set `
   STRIPE_WEBHOOK_SECRET="whsec_..." `
   STRIPE_PRICE_MENSAL="price_..." `
   STRIPE_PRICE_ANUAL="price_..." `
-  APP_URL="http://localhost:8000"
+  APP_URL="http://localhost:8000,https://matildez0.github.io"
 ```
 
 Confirma apenas os nomes dos segredos:

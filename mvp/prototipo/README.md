@@ -29,6 +29,16 @@ Não acrescentes `/mvp/prototipo/index.html` neste campo: a origem inclui apenas
 No Stripe, configura os preços e o webhook seguindo o guia em
 [`../../supabase/README.md`](../../supabase/README.md).
 
+## Testar o Veto+ sem pagar (só em localhost)
+
+Abre a app com `?plus=demo` no endereço, por exemplo
+`http://localhost:8000/prototipo/index.html?plus=demo`. O Veto+ fica ativo neste
+browser, sem Stripe e sem linha no Supabase. Para desligar, abre com `?plus=off`
+ou usa **Desativar o modo de demonstração** no menu do Veto+.
+
+Isto só funciona em `localhost`, `127.0.0.1` e `::1`. No site publicado o
+parâmetro é ignorado: lá, o Veto+ vem sempre da subscrição no Supabase.
+
 ## Testar uma subscrição
 
 1. Abra `http://localhost:8000/prototipo/index.html`.
@@ -68,7 +78,9 @@ contas** mostra a agregação sem duplicar empresas.
 
 ## Monitorização contínua
 
-Com o Veto+ ativo, abre **Monitorização** no menu lateral. Escolhe uma frequência, permite notificações e ativa a funcionalidade. A primeira verificação fica como referência; verificações seguintes mostram apenas empresas e notícias novas desde essa referência.
+No Início, o bloco **O que mudou desde a tua última visita** mostra as empresas novas depois de uma análise nova e as notícias novas sobre as tuas empresas. Não é preciso ligar nada e não vigia o Gmail entre análises: compara só o que já está no dispositivo. A primeira análise fica como referência.
+
+**Respostas aos pedidos.** Nos pedidos enviados pelo Veto, o Veto vê se a empresa respondeu: no fim de cada análise, ou em **Pedidos › Ver se responderam** (pede o acesso de leitura e revoga-o a seguir). Abre só a conversa de cada pedido e lê o remetente, a data, o cabeçalho `Auto-Submitted` e o excerto que o Gmail mostra na lista (cerca de 200 caracteres), que é classificado no dispositivo e descartado. Um pedido de mais informação (por exemplo, identidade) mantém o pedido em curso; uma confirmação de receção, ou uma resposta nas primeiras 48 horas que não diga nada de concreto, fica como nota; as outras respostas concluem o pedido como «Respondeu», com um resultado sugerido para confirmares. Se o prazo passar sem confirmares o resultado, o Veto pergunta se a resposta resolveu o pedido. Um email devolvido (`mailer-daemon`) avisa que o endereço pode estar errado. Para testar: envia um pedido para um segundo email teu (muda o campo **Para** no ecrã de revisão), responde desse email (por exemplo, «Em anexo seguem os seus dados») e carrega em **Ver se responderam**.
 
 No computador, a verificação é feita quando a app abre, volta a ficar visível ou quando carregas em **Verificar agora**. O navegador não consegue garantir uma tarefa em segundo plano quando a página está fechada. A permissão de notificações pode ser revogada nas definições do navegador e a monitorização pode ser desligada na própria página.
 
@@ -77,11 +89,37 @@ No computador, a verificação é feita quando a app abre, volta a ficar visíve
 Os resultados da análise e os pedidos são guardados no `localStorage` do navegador:
 
 ```text
-veto.prototipo.v2
+veto.prototipo.v2                      estado em uso (empresas, pedidos, contas, monitorização)
+veto.prototipo.v2.conta.<email>        reserva da conta Veto que saiu sem apagar os dados
+veto.prototipo.v2.conta.sem-dono       reserva de dados antigos sem conta associada
 ```
 
-O estado real do Veto+ não depende desta chave: é recuperado do Supabase depois
+Os resultados pertencem à conta Veto com que se entrou (o `id` e o email ficam
+em `donoVeto` e `donoEmail`). Ao sair da conta sem apagar nada, o estado em uso
+é esvaziado e guardado na reserva dessa conta; ao entrar outra vez com a mesma
+conta (também por outro método de início de sessão, desde que o email seja o
+mesmo), a reserva volta ao estado em uso e não é preciso analisar de novo.
+Quem entra com outra conta nunca vê os dados desta, e as reservas das outras
+contas não se perdem. **Sair e apagar os dados deste dispositivo** e **Apagar
+tudo deste dispositivo** removem o estado em uso e todas as reservas.
+
+Nada disto vai para o servidor: o Supabase continua a guardar só a identidade
+da conta, a subscrição e as contas Gmail associadas.
+
+O estado real do Veto+ não depende destas chaves: é recuperado do Supabase depois
 de iniciar sessão com a mesma conta Google.
+
+## Versão carregada
+
+Em **Definições** (fim da página) aparece «Versão do protótipo», por exemplo
+`2026-11-30.1 (app 1.32 · plus 2.9 · textos 1.12)`. A mesma linha vai para a
+consola do navegador. Serve para confirmar se o navegador carregou os ficheiros
+novos (depois de mudar o código, atualizar com Ctrl+Shift+R).
+
+Os `<script>` do `index.html` e do `privacidade.html` levam o número da versão
+no endereço (`app.js?v=1.32`). Quando mudares um destes ficheiros, sobe a versão
+no próprio ficheiro e no `?v=`: assim o navegador descarrega o ficheiro novo em
+vez de usar o que tem guardado.
 
 ## Gestão e cancelamento
 

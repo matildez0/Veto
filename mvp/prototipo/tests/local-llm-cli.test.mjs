@@ -24,7 +24,7 @@ async function runFile(dir, name, runs) {
   const file = path.join(dir, name);
   writeFileSync(file, JSON.stringify({
     schema: 'veto-ai-run/1', datasetId: 'dev-v2', datasetSha256: await sha256Hex(canonicalJson(DEV_V2)),
-    configId: 'mock', guardVersion: 'guard-2.0', model: { id: 'MOCK', runtime: 'none' }, runs
+    configId: 'mock', guardVersion: 'guard-2.0', model: { id: 'MOCK', runtime: 'none' }, repeats: 1, runs
   }));
   return file;
 }
@@ -43,8 +43,13 @@ test('CLI: replays a run, separates model / keyword / final views, reports repro
   assert.match(out, /MODEL ONLY/);
   assert.match(out, /FINAL = MODEL \+ GUARD/);
   assert.match(out, /reproducibility over 2 runs/);
+  assert.match(out, /repeats metadata \(1\) differs from recorded runs \(2\)/);
+  assert.match(out, /ALL REPETITIONS/);
+  assert.match(out, /run 2:/);
   assert.match(out, /Synthetic data cannot validate/);
   const report = JSON.parse(readFileSync(jsonOut, 'utf8'));
+  assert.equal(report.runs[0].repetitions.length, 2);
+  assert.deepEqual(report.runs[0].repetitions[0].scored, report.runs[0].first);
   assert.equal(report.runs[0].first.model.total, DEV_V2.length);
   assert.ok(report.runs[0].first.model.accuracy < 1 && report.runs[0].first.model.accuracy > 0.8);
   // The guard can only make the oracle's positive errors safer here.

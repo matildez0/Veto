@@ -32,3 +32,21 @@ At seal time the model-free keyword baseline scored 72.9% accuracy on `holdout-v
 (97.9% suggestion precision, 4.2% unknown false positives, 65.3% positive recall;
 97% on `standard`, 0% on `paraphrase`). That is the bar a model must beat. It is
 recorded in `manifest.json`; no model has been run on this set.
+
+## Follow-up: comparing repeated runs
+
+Keep the original JSON for each configuration, rather than merging runs by
+hand. The CLI accepts multiple `--run` arguments. It now shows each recorded
+repetition's model and final accuracy, precision, coverage, unknown false
+positives, invalid outputs and acceptance gate; the JSON report includes full
+per-repetition scores. Compare consistency as well as accuracy. A mismatched
+`repeats` field is reported; the actual `runs` array is authoritative for the
+repeat count. Do not select a configuration based on a single best repetition.
+
+The evaluation page requires exactly one configuration and one repetition for
+the sealed holdout. This is a UI guardrail, not an enforcement mechanism
+across sessions. Do not open the holdout while still tuning. The current dev
+keyword baseline is already 100% (not independent); it cannot be exceeded on
+that dataset. If this comparison cannot justify an independent evaluation,
+stop and design fresh development cases before freezing a candidate. Do not
+relax acceptance thresholds or tune against the sealed holdout to force a pass.

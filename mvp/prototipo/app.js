@@ -1051,6 +1051,24 @@ function repor(button) {
   button.innerHTML = `${tt('Ligar Gmail e começar')} <span>→</span>`;
 }
 
+// Retain the newest distinct non-empty values, with deterministic tie-breaking.
+// This bounded sample is used only for the optional AI layer, never as rule evidence.
+function adicionarAmostraIA(amostras, texto, data, limite = 8) {
+  if (!texto) return;
+  const timestamp = Number.isFinite(data.getTime()) ? data.getTime() : -Infinity;
+  const anterior = amostras.findIndex((amostra) => amostra.texto === texto);
+  if (anterior >= 0) {
+    if (amostras[anterior].timestamp >= timestamp) return;
+    amostras.splice(anterior, 1);
+  }
+  amostras.push({ texto, timestamp });
+  amostras.sort((a, b) => {
+    if (a.timestamp !== b.timestamp) return a.timestamp > b.timestamp ? -1 : 1;
+    return a.texto < b.texto ? -1 : a.texto > b.texto ? 1 : 0;
+  });
+  if (amostras.length > limite) amostras.length = limite;
+}
+
 async function analisarCabecalhos(accessToken, contextoAnalise) {
   mostrarProgresso(0);
   gastosGmail.length = 0;
@@ -1095,15 +1113,15 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
     }
     const atual = porEmpresa.get(dominioEmpresa) || {
       domain: dominioEmpresa, domains: new Set(), senderName: remetente.name, count: 0, recentCount: 0, firstDate: null, lastDate: null,
-      kind: 'unknown', sampleSubject: '', reason: 'Nenhuma regra correspondeu', subjects: []
+      kind: 'unknown', sampleSubject: '', reason: 'Nenhuma regra correspondeu', aiSubjectSamples: [], aiSenderSamples: []
     };
     atual.domains.add(remetente.domain);
     atual.count += 1;
-    // Mantém apenas alguns assuntos em memória para a camada opcional de IA.
-    // O texto não é guardado nos resultados nem enviado para qualquer servidor.
-    if (assunto && atual.subjects.length < 8 && !atual.subjects.includes(assunto)) {
-      atual.subjects.push(assunto);
-    }
+    // Amostra de IA independente da ordem de conclusão dos pedidos Gmail.
+    // Só mantém os oito assuntos distintos mais recentes e um nome de remetente.
+    // Estas amostras não são guardadas nos resultados nem enviadas para servidores.
+    adicionarAmostraIA(atual.aiSubjectSamples, assunto, data);
+    adicionarAmostraIA(atual.aiSenderSamples, remetente.name, data, 1);
     if (!atual.kinds) atual.kinds = new Set();
     if (sinal.kind !== 'unknown') atual.kinds.add(sinal.kind);
     if (!Number.isNaN(data.getTime()) && data.getTime() >= limiteUltimos30Dias) atual.recentCount += 1;
@@ -1417,7 +1435,8 @@ function mostrarProgresso(fracao) {
 }
 
 async function classificarPendentesComIA(agregados) {
-  const pendentes = agregados.filter((empresa) => empresa.kind === 'unknown');
+  const pendentes = agregados.filter((empresa) => empresa.kind === 'unknown')
+    .sort((a, b) => a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0);
   if (!pendentes.length) {
     registo.feito('ia', tt('IA local não necessária: as regras já classificaram as empresas'));
     return 0;
@@ -1434,10 +1453,22 @@ async function classificarPendentesComIA(agregados) {
   // Developers can opt in on purpose with, in the browser console:
   //   localStorage.setItem('veto-local-ai-experimental-v1', '1')
   let experimental = false;
-  try { experimental = localStorage.getItem('veto-local-ai-experimental-v1') === '1'; } catch (erro) { /* sem armazenamento */ }
+  // Never allow the developer bypass on a deployed site.
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  try { experimental = local && localStorage.getItem('veto-local-ai-experimental-v1') === '1'; } catch (erro) { /* sem armazenamento */ }
   if (!modelo.reliability?.validatedForRealScans && !experimental) {
     registo.aviso('ia', tt('IA local desligada: ainda não passou a validação independente; a análise continua com o catálogo e as regras'));
     return 0;
+  }
+
+  const configId = modelo.info.defaultConfigId;
+  let configSelecionada = configId;
+  if (experimental) {
+    try { configSelecionada = localStorage.getItem('veto-local-ai-config-v1') || configId; } catch (erro) { /* sem armazenamento */ }
+    if (!modelo.info.configIds.includes(configSelecionada)) {
+      registo.aviso('ia', tt('Configuração experimental de IA inválida; a análise continua sem IA'));
+      return 0;
+    }
   }
 
   const capacidade = await modelo.checkSupport();
@@ -1466,13 +1497,13 @@ async function classificarPendentesComIA(agregados) {
     const entradas = pendentes.map((empresa) => ({
       // Only locally-read sender metadata is provided to the model. The full
       // From address, email body, attachments and unsubscribe URL are excluded.
-      senderName: empresa.senderName || '',
+      senderName: empresa.aiSenderSamples?.[0]?.texto || '',
       domain: empresa.domain || '',
       emailCount: empresa.totalRecebidos || empresa.count || 0,
       recentCount: empresa.recentCount || 0,
       firstDate: empresa.firstDate || null,
       lastDate: empresa.lastDate || null,
-      subjects: empresa.subjects || (empresa.sampleSubject ? [empresa.sampleSubject] : [])
+      subjects: (empresa.aiSubjectSamples || []).map((amostra) => amostra.texto)
     }));
 
     const resultados = await modelo.classify(entradas, (progresso) => {
@@ -1488,7 +1519,7 @@ async function classificarPendentesComIA(agregados) {
           extra: `${progresso.current}/${progresso.total}`
         });
       }
-    });
+    }, { configId: configSelecionada });
 
     const porIndice = new Map(resultados.map((resultado) => [Number(resultado.id), resultado]));
     let sugestoes = 0;
@@ -1508,7 +1539,7 @@ async function classificarPendentesComIA(agregados) {
     registo.feito(
       'ia',
       tt('IA local concluída: {0} sugestões para rever', [sugestoes]),
-      `${sugestoes}/${pendentes.length}`
+      `${sugestoes}/${pendentes.length}${experimental ? ` · ${configSelecionada}` : ''}`
     );
     return sugestoes;
   } catch (erro) {

@@ -958,6 +958,7 @@ const PHRASES_EN = {
   "IA local ignorada. As empresas por classificar continuam disponíveis para revisão.": "Local AI skipped. Unclassified companies remain available for review.",
   "A preparar a IA local": "Preparing local AI",
   "Modelo de linguagem local: {0}": "Local language model: {0}",
+  "Configuração experimental de IA inválida; a análise continua sem IA": "Invalid experimental AI configuration; the scan continues without AI",
   "A descarregar e a preparar o modelo local": "Downloading and preparing the local model",
   "A avaliar empresas desconhecidas com IA local": "Evaluating unknown companies with local AI",
   "IA local concluída: {0} sugestões para rever": "Local AI complete: {0} suggestions to review",

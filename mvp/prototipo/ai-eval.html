@@ -146,7 +146,7 @@
         configId, promptSha256: await sha256Hex(config.system), guardVersion: VetoLocalModel.info.guardVersion,
         model: { id: VetoLocalModel.info.modelId, runtime: VetoLocalModel.info.runtimeVersion },
         environment: { userAgent: navigator.userAgent, gpu: await gpuInfo() },
-        repeats, runs
+        repeats: runs.length, runs
       };
       renderResult(runFile, scoreRun(cases, firstResults), repeats > 1 ? reproducibility(cases, runs) : null);
     }
@@ -156,6 +156,10 @@
       if (sealed(datasetId) && !$('seal-check').checked) { $('status').textContent = 'Confirma a caixa do holdout selado antes de executar.'; return; }
       const repeats = Math.min(5, Math.max(1, Number($('repeats').value) || 1));
       const configIds = configSelect.value === '__all__' ? Object.keys(CLASSIFIER_CONFIGS) : [configSelect.value];
+      if (sealed(datasetId) && (repeats !== 1 || configIds.length !== 1)) {
+        $('status').textContent = 'Holdout selado: escolhe uma configuração congelada e exatamente uma repetição.';
+        return;
+      }
       runButton.disabled = true; $('progress').hidden = false;
       try {
         for (const configId of configIds) await runOne(datasetId, configId, repeats, configId);

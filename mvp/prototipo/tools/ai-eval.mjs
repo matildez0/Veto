@@ -60,8 +60,13 @@ for (const file of arg('run', true)) {
   if (run.datasetId !== datasetId) console.log(`!! run was recorded on dataset "${run.datasetId}", evaluating against "${datasetId}"`);
   if (run.datasetSha256 && run.datasetSha256 !== datasetHash) console.log('!! dataset content differs from the one used for this run; results may be meaningless.');
 
+  if (run.repeats !== undefined && run.repeats !== run.runs.length) console.log(`!! repeats metadata (${run.repeats}) differs from recorded runs (${run.runs.length}); using recorded runs.`);
   const replayed = run.runs.map((entries) => replayRun(cases, entries, guardOptions));
-  const first = scoreRun(cases, replayed[0]);
+  const repetitions = replayed.map((entries) => {
+    const scored = scoreRun(cases, entries);
+    return { scored, gate: acceptanceGate(scored.final) };
+  });
+  const first = repetitions[0].scored;
   printView('MODEL ONLY (raw decision, before guard) — run 1', first.model);
   printView('KEYWORD-ONLY (same cases)', first.guardOnly);
   printView('FINAL = MODEL + GUARD (what Veto would show) — run 1', first.final);
@@ -77,10 +82,17 @@ for (const file of arg('run', true)) {
     const rep = reproducibility(cases, run.runs, guardOptions);
     console.log(`  reproducibility over ${rep.runs} runs: identical raw text ${pct(rep.identicalRawRate)}, identical final label ${pct(rep.identicalFinalRate)}${rep.unstable.length ? `, unstable ids: ${rep.unstable.map((u) => u.id).join(', ')}` : ''}`);
   }
-  const gate = acceptanceGate(first.final);
-  console.log(`  acceptance gate (engineering targets): ${gate.pass ? 'PASS' : 'NOT MET'}  ` + gate.checks.map((c) => `${c.name}${c.ok ? '✓' : '✗'}`).join(' '));
+  if (repetitions.length > 1) {
+    console.log('  ALL REPETITIONS (model accuracy | final accuracy | precision | coverage | unknown FP | invalid | gate)');
+    repetitions.forEach(({ scored, gate }, i) => {
+      const m = scored.final;
+      console.log(`    run ${i + 1}: ${pct(scored.model.accuracy)} | ${pct(m.accuracy)} | ${pct(m.suggestionPrecision)} | ${pct(m.coverage)} | ${pct(m.unknownFalsePositiveRate)} | ${pct(m.invalidOutputRate)} | ${gate.pass ? 'PASS' : 'NOT MET'}`);
+    });
+  }
+  const gate = repetitions[0].gate;
+  console.log(`  acceptance gate (engineering targets, run 1): ${gate.pass ? 'PASS' : 'NOT MET'}  ` + gate.checks.map((c) => `${c.name}${c.ok ? '✓' : '✗'}`).join(' '));
   for (const caveat of gate.caveats) console.log(`    note: ${caveat}`);
-  report.runs.push({ file, configId: run.configId, first, gate });
+  report.runs.push({ file, configId: run.configId, first, gate, repetitions });
 }
 
 const out = arg('json');

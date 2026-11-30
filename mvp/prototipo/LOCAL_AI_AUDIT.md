@@ -67,3 +67,45 @@ The guard can only *keep or downgrade* a model's positive; it never promotes. So
 ## 6. Not tested
 
 Real GPU inference, real Gmail data, Qwen's accuracy/latency/memory, whether fixing `enable_thinking` helps or hurts, actual run-to-run determinism on WebGPU, and the new page's behaviour with real WebLLM (it was tested in Chromium with a stubbed engine).
+
+## 7. Follow-up: developer-only scanner configuration and repeatable inputs
+
+The production default remains `baseline-v8`; `RELIABILITY.validatedForRealScans`
+remains false. The existing experimental bypass now works only on loopback
+(`localhost`, `127.0.0.1`, `[::1]`). An optional allowlisted configuration can
+be selected for that bypass, without changing the model, guard or prompts:
+
+```js
+localStorage.setItem('veto-local-ai-experimental-v1', '1');
+localStorage.setItem('veto-local-ai-config-v1', 'v9-compact');
+```
+
+These are origin-specific settings. A config flag alone never opens the gate;
+invalid experimental IDs stop the AI layer before loading the model. The
+completion log shows the experimental config ID. To turn the bypass off:
+
+```js
+localStorage.removeItem('veto-local-ai-experimental-v1');
+localStorage.removeItem('veto-local-ai-config-v1');
+```
+
+The scanner now retains at most eight newest distinct raw subjects and one
+newest nonempty sender name per company, with deterministic ties (string
+order), and processes unknown companies in domain order. Invalid dates sort
+last. These temporary samples are separate from canonical rule evidence and
+are sanitised by the existing model-input preparation. Sanitised duplicates
+may leave fewer than eight subjects. This removes one source of input
+variation; it does not guarantee identical WebGPU responses or identical
+mailboxes across scans. The AI remains suggestion-only.
+
+The CLI now reports every recorded repetition, warning if the repeat count in
+an imported JSON disagrees with the actual number of runs. The evaluation page
+allows one config and one repetition at a time for the sealed holdout (it
+cannot prevent a user from deliberately running it again).
+
+The follow-up passed 97 Node tests (including stub-model scanner tests) and
+all sealed dataset hash checks. It did not run real Gmail, browser or GPU
+inference. Earlier developer GPU results on dev-v2 do not establish
+independent reliability. B10 (external WebLLM script in the Gmail page) remains
+open: use only a dedicated disposable test mailbox, and only after the dev
+and holdout protocol succeeds; do not use a personal or production mailbox.

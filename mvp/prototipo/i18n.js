@@ -77,6 +77,22 @@ const TRANSLATIONS = {
 
 // Texto em português → inglês (usado por tt() e por data-t)
 const PHRASES_EN = {
+  "O Google pede acesso de leitura. O Veto abre só as conversas dos pedidos que enviou e lê quem respondeu, quando e o início da resposta, para perceber o que diz. Nada é guardado nem sai do dispositivo, e o acesso é cancelado logo a seguir.": "Google will ask for read access. Veto opens only the conversations of the requests it sent and reads who replied, when, and the start of the reply, to understand what it says. Nothing is stored or leaves the device, and access is revoked right after.",
+  "O Veto só vê as respostas (quem, quando e o início do texto) quando lhe dás acesso ao Gmail, e só nas conversas dos pedidos que enviou. Confirmas tu o resultado. Tudo fica guardado só neste dispositivo.": "Veto only sees replies (who, when and the start of the text) when you give it access to Gmail, and only in the conversations of the requests it sent. You confirm the result. Everything is stored only on this device.",
+  "A {0} pediu-te mais informação.": "{0} asked you for more information.",
+  "{0} empresas pediram-te mais informação.": "{0} companies asked you for more information.",
+  "Confirmar: {0}": "Confirm: {0}",
+  "Outro resultado": "Another result",
+  "Concluído porque a empresa respondeu. Pelo início da resposta, parece que: {0}. Confirma ou corrige.": "Completed because the company replied. From the start of the reply, it seems: {0}. Confirm or correct it.",
+  "A empresa pediu-te mais informação a {0} (por exemplo, uma prova de identidade). Responde-lhe no Gmail. O prazo continua a contar.": "The company asked you for more information on {0} (for example, proof of identity). Reply to it in Gmail. The deadline keeps running.",
+  "{0} {1} mais informação": "{0} {1} more information",
+  "empresa pediu-te": "company asked you for",
+  "empresas pediram-te": "companies asked you for",
+  "A resposta da {0} resolveu o pedido?": "Did {0}’s reply resolve the request?",
+  "A {0} respondeu a {1} e o prazo de 30 dias já terminou. Se a resposta só pedia mais informação, o pedido continua por cumprir.": "{0} replied on {1} and the 30-day deadline has passed. If the reply only asked for more information, the request is still unfulfilled.",
+  "Sim, resolveu": "Yes, it did",
+  "Não, só pediu mais informação": "No, it only asked for more information",
+  "Perguntar amanhã": "Ask me tomorrow",
   "Indicar o resultado": "Record the result",
   "Ainda não está resolvido": "Not resolved yet",
   "Concluído porque a empresa respondeu. Se quiseres, indica o que respondeu; se só te pediu mais informação, carrega em «Ainda não está resolvido».": "Completed because the company replied. If you like, record what it said; if it only asked you for more information, click “Not resolved yet”.",
@@ -101,14 +117,12 @@ const PHRASES_EN = {
   "pedidos devolvidos": "requests returned",
   "A ver as respostas…": "Checking replies…",
   "Ver se responderam": "Check for replies",
-  "O Google pede acesso de leitura. O Veto abre só as conversas dos pedidos que enviou e vê quem respondeu e quando, sem ler o texto. O acesso é cancelado logo a seguir.": "Google will ask for read access. Veto opens only the conversations of the requests it sent and sees who replied and when, without reading the text. Access is revoked right after.",
   "Respostas vistas pela última vez: {0}": "Replies last checked: {0}",
   "Os pedidos que enviaste pela tua app de email não são verificados: marca a resposta à mão.": "Requests you sent from your own email app are not checked: mark the reply yourself.",
   "vista no Gmail": "seen in Gmail",
   "A empresa confirmou a receção a {0} (resposta automática). O prazo continua a contar.": "The company confirmed receipt on {0} (automatic reply). The deadline keeps running.",
   "O Gmail devolveu este pedido a {0}: o endereço {1} pode estar errado. Confirma-o na política de privacidade da empresa e envia de novo.": "Gmail returned this request on {0}: the address {1} may be wrong. Check it in the company’s privacy policy and send again.",
   "A empresa respondeu: visto no Gmail ou indicado por ti.": "The company replied: seen in Gmail or marked by you.",
-  "O Veto só vê se uma empresa respondeu (quem e quando) quando lhe dás acesso ao Gmail, e só nas conversas dos pedidos que enviou. O resultado és tu que indicas. Tudo fica guardado só neste dispositivo.": "Veto only sees whether a company replied (who and when) when you give it access to Gmail, and only in the conversations of the requests it sent. You record the result. Everything is stored only on this device.",
   "O que mudou desde a tua última visita": "What changed since your last visit",
   "e mais {0}.": "and {0} more.",
   "Nada de novo desde a tua última visita.": "Nothing new since your last visit.",
@@ -1018,4 +1032,4 @@ initLanguageToggle();
 if (state.lang !== 'pt') applyLanguage();
 document.addEventListener('DOMContentLoaded', () => { initLanguageToggle(); applyLanguage(); });
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.11' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.12' });

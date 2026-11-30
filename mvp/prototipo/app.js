@@ -378,11 +378,10 @@ const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 // Enviar um email (messages.send) custa 100.
 const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
 const CUSTO_CONVERSA = 10; // unidades de quota do Gmail por threads.get (ver se as empresas responderam)
-const PESO_DA_RESPOSTA = { '': 0, automatica: 1, devolvido: 2, resposta: 3 };
 let verificandoRespostas = false;
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.31';
+const VERSAO_APP = '1.32';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -2638,6 +2637,8 @@ function aplicarResultado(pedidoId, chave) {
   const agora = new Date().toISOString();
   pedido.outcome = chave;
   pedido.holdsData = resultado.holdsData;
+  delete pedido.sugestao;
+  delete pedido.perguntaFimPrazo;
   registarEvento('resposta_registada', { demo: pedido.demo, direito: pedido.right, area: pedido.companySector, resultado: chave });
   if (!pedido.replyAt && chave !== 'no_reply') pedido.replyAt = agora;
   if (resultado.closeReason) {
@@ -3306,6 +3307,13 @@ function verificarPrazos() {
   });
   estado.acompanhadoEm = agora;
   guardarEstado();
+  // Concluído por uma resposta vista no Gmail, sem resultado indicado e o prazo já passou: pergunta uma vez
+  const porConfirmar = estado.pedidos.find((pedido) => pedido.outcome === 'replied' && pedido.dueDate && diasAte(pedido.dueDate) < 0
+    && !pedido.perguntaFimPrazo && (!pedido.perguntaAdiadaAte || pedido.perguntaAdiadaAte < agora));
+  if (porConfirmar && !avisos.length) {
+    perguntarSeResolveu(porConfirmar);
+    return;
+  }
   if (avisos.length) {
     renderTudo();
     const texto = avisos.length === 1 ? avisos[0] : tt('{0} pedidos com o prazo a terminar ou ultrapassado.', [avisos.length]);
@@ -3328,9 +3336,12 @@ setTimeout(verificarPrazos, 1500);
 /* ==========================================================================
    Respostas aos pedidos: só nas conversas que o próprio Veto enviou
    Com o acesso de leitura que a pessoa dá (numa análise, ou em «Ver se responderam»), o Veto abre a conversa
-   de cada pedido que enviou e, de cada mensagem, lê só o remetente, a data e o cabeçalho Auto-Submitted.
-   Nunca o assunto, o texto nem os anexos. Fica só no dispositivo, e o acesso é revogado logo a seguir.
+   de cada pedido que enviou. De cada mensagem da empresa lê o remetente, a data, o cabeçalho Auto-Submitted e o
+   excerto que o Gmail mostra na lista (o «snippet», cerca de 200 caracteres). Nunca o email inteiro nem os anexos.
+   O excerto é classificado aqui, em memória, e descartado logo: só fica a categoria (por exemplo «pediu mais
+   informação»). Nada sai do dispositivo, e o acesso é revogado logo a seguir.
    ========================================================================== */
+const JANELA_CONFIRMACAO_MS = 48 * 60 * 60 * 1000; // respostas mais rápidas costumam ser confirmações de receção
 
 // Pedidos enviados pelo Veto (têm conversa no Gmail) que ainda esperam resposta
 function pedidosComConversa(contaEmail = '') {
@@ -3343,45 +3354,94 @@ function cabecalhoDe(mensagem, nome) {
   return (mensagem.payload?.headers || []).find((cabecalho) => cabecalho.name.toLowerCase() === nome.toLowerCase())?.value || '';
 }
 
-// O que há numa conversa depois do envio: 'resposta' (de uma pessoa), 'automatica' (confirmação de receção),
-// 'devolvido' (o Gmail não conseguiu entregar) ou '' (nada). Fica o mais importante, com a primeira data.
-function lerConversa(conversa, enviadoEm, contarDevolvidos) {
-  const desde = new Date(enviadoEm).getTime() - 60 * 1000;
-  let achado = { tipo: '', em: null };
-  for (const mensagem of conversa?.messages || []) {
+// O excerto vem com entidades HTML e acentos: fica em minúsculas, sem acentos, para comparar com as listas
+function normalizarExcerto(texto) {
+  return String(texto || '')
+    .replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/\s+/g, ' ');
+}
+
+// O que a resposta parece dizer, pela ordem em que conta (a primeira que encaixa ganha).
+// Português, inglês, espanhol, francês e alemão: as línguas mais comuns nas respostas a pedidos RGPD.
+const CATEGORIAS_DO_EXCERTO = [
+  ['informacao', /identidade|identificacao|documento de identifica|copia do (cc|cartao|documento|bi)|comprovativo|confirmar a sua identidade|verificar a sua identidade|mais informac|informacao adicional|verify your identity|confirm your identity|proof of (identity|id)|identity verification|photo id|identification document|more information|additional information|further information|verificar su identidad|documento de identidad|informacion adicional|justificatif d'identite|piece d'identite|verifier votre identite|identitatsnachweis|ausweis|ihre identitat/],
+  ['recusa', /nao (podemos|e possivel) (dar seguimento|satisfazer|cumprir|aceder)|recusamos|indeferid|unable to (comply|process|fulfil|fulfill|action)|cannot (comply|process|fulfil|fulfill)|we (must|have to) (decline|refuse)|not able to (comply|process)|no podemos (atender|tramitar)|ne pouvons pas (donner suite|traiter)|konnen ihrem antrag nicht/],
+  ['semDados', /nao (temos|possuimos|encontramos|detemos) (quaisquer |nenhuns |qualquer )?(dados|registo|conta)|no (personal )?(data|records?|account) (associated|found|held|linked)|(do not|don't|does not) hold any|could not (find|locate) any (account|data|record)|no tenemos (datos|ninguna cuenta)|aucune donnee|keine (daten|personenbezogenen)/],
+  ['apagado', /(foram|foi) (eliminad|apagad|removid|suprimid)|(eliminamos|apagamos|removemos) (os seus|a sua|todos)|ha(ve|s) been (deleted|erased|removed|anonymi[sz]ed)|we (have )?(deleted|erased)|account (has been )?(deleted|closed)|hemos (eliminado|suprimido)|han sido (eliminados|suprimidos)|ont ete (supprimees|effacees)|wurden geloscht/],
+  ['oposicao', /(removid|retirad)[oa]s? (da|das) (lista|comunica)|deixara de receber|nao voltara a receber|(unsubscribed|opted out)|no longer (receive|be contacted|use your data for marketing)|removed (you )?from (our|the) (mailing|marketing)|dado de baja|ne recevrez plus|keine werbung mehr/],
+  ['dados', /em anexo|seguem? (em anexo|os seus dados)|anexamos|anexo (encontra|segue)|please find attached|attached (is|are|you will find|please find|to this)|copy of your (personal )?data|your data (export|is ready|file)|download your (data|information)|descarregar os (seus )?dados|link para (descarregar|transferir)|adjunto (encontrara|le enviamos)|ci-joint|im anhang|datenauskunft/],
+  ['recebido', /recebemos o seu|recebemos a sua|(o seu|seu) pedido foi recebido|acusamos a rece|we (have )?received your|we've received your|thank you for (your|contacting)|your request has been received|has been (logged|registered|submitted)|ticket|numero de (pedido|processo|referencia)|request (number|id|reference)|case (number|id)|hemos recibido|nous avons (bien )?recu|wir haben ihre (anfrage|nachricht) erhalten|eingangsbestatigung/]
+];
+
+function classificarExcerto(excerto) {
+  const texto = normalizarExcerto(excerto);
+  if (!texto) return '';
+  return CATEGORIAS_DO_EXCERTO.find(([, padrao]) => padrao.test(texto))?.[0] || '';
+}
+
+// Que resultado a categoria sugere, se fizer sentido para o direito pedido
+const SUGESTAO_DA_CATEGORIA = { recusa: 'company_refused', semDados: 'no_data', apagado: 'data_erased', oposicao: 'objection_accepted', dados: 'data_received' };
+function sugestaoPara(pedido, categoria) {
+  const chave = SUGESTAO_DA_CATEGORIA[categoria];
+  return chave && (OUTCOMES_BY_RIGHT[pedido.right] || []).includes(chave) ? chave : '';
+}
+
+// O que diz a conversa depois do envio. Conta a mensagem mais recente que diga alguma coisa; uma simples
+// confirmação de receção não apaga uma mensagem anterior mais importante.
+//   'resposta' (com categoria) · 'informacao' (pediu mais informação) · 'recebido' · 'devolvido' · '' (nada)
+function lerConversa(conversa, desdeISO, enviadoEm, contarDevolvidos) {
+  const desde = new Date(desdeISO).getTime() - 60 * 1000;
+  const envio = new Date(enviadoEm).getTime();
+  let achado = { tipo: '', em: null, categoria: '' };
+  for (const mensagem of (conversa?.messages || []).slice().sort((a, b) => Number(a.internalDate) - Number(b.internalDate))) {
     const quando = Number(mensagem.internalDate || 0);
     if (!quando || quando < desde || (mensagem.labelIds || []).includes('SENT')) continue;
-    const automatico = cabecalhoDe(mensagem, 'Auto-Submitted').trim().toLowerCase();
-    const tipo = /mailer-daemon|postmaster/i.test(cabecalhoDe(mensagem, 'From'))
-      ? (contarDevolvidos ? 'devolvido' : '')
-      : (automatico && automatico !== 'no' ? 'automatica' : 'resposta');
-    if (PESO_DA_RESPOSTA[tipo] > PESO_DA_RESPOSTA[achado.tipo]) achado = { tipo, em: new Date(quando).toISOString() };
+    let tipo;
+    let categoria = '';
+    if (/mailer-daemon|postmaster/i.test(cabecalhoDe(mensagem, 'From'))) {
+      tipo = contarDevolvidos ? 'devolvido' : '';
+    } else {
+      categoria = classificarExcerto(mensagem.snippet); // o excerto não sai daqui
+      const automatico = cabecalhoDe(mensagem, 'Auto-Submitted').trim().toLowerCase();
+      if (categoria === 'informacao') tipo = 'informacao';
+      else if (SUGESTAO_DA_CATEGORIA[categoria]) tipo = 'resposta';
+      else if (categoria === 'recebido' || (automatico && automatico !== 'no')) tipo = 'recebido';
+      else tipo = quando - envio < JANELA_CONFIRMACAO_MS ? 'recebido' : 'resposta';
+    }
+    if (!tipo) continue;
+    if (tipo === 'recebido' && achado.tipo && achado.tipo !== 'recebido') continue;
+    if (tipo === 'recebido' && achado.tipo === 'recebido') continue; // fica a primeira confirmação
+    achado = { tipo, em: new Date(quando).toISOString(), categoria };
   }
   return achado;
 }
 
 async function verificarRespostas(accessToken) {
   const perfil = await gmailFetch('/profile', accessToken, GMAIL_QUOTA.CUSTO_LIST).catch(() => null);
-  const resumo = { verificados: 0, respostas: [], automaticas: [], devolvidos: [] };
+  const resumo = { verificados: 0, respostas: [], automaticas: [], devolvidos: [], informacao: [] };
   for (const pedido of pedidosComConversa(perfil?.emailAddress)) {
     const conversas = [...new Set([...(pedido.conversas || []), pedido.gmailThreadId].filter(Boolean))];
-    let achado = { tipo: '', em: null };
+    const desde = [pedido.sentAt, pedido.respostaIgnoradaAte].filter(Boolean).sort().pop();
+    let achado = { tipo: '', em: null, categoria: '' };
     for (const id of conversas) {
       let conversa;
       try {
-        conversa = await gmailFetch(`/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Auto-Submitted&fields=messages(internalDate,labelIds,payload/headers)`, accessToken, CUSTO_CONVERSA);
+        conversa = await gmailFetch(`/threads/${encodeURIComponent(id)}?format=metadata&metadataHeaders=From&metadataHeaders=Auto-Submitted&fields=messages(internalDate,labelIds,snippet,payload/headers)`, accessToken, CUSTO_CONVERSA);
       } catch (erro) {
         if (erro.estado === 404) continue; // a conversa foi apagada no Gmail
         throw erro;
       }
       // Um email devolvido só conta na conversa do último envio (antes, o endereço pode ter sido corrigido)
-      const desde = [pedido.sentAt, pedido.respostaIgnoradaAte].filter(Boolean).sort().pop();
-      const daConversa = lerConversa(conversa, desde, id === pedido.gmailThreadId);
-      if (PESO_DA_RESPOSTA[daConversa.tipo] > PESO_DA_RESPOSTA[achado.tipo]) achado = daConversa;
+      const daConversa = lerConversa(conversa, desde, pedido.sentAt, id === pedido.gmailThreadId);
+      conversa = null; // os excertos não ficam em memória
+      if (!daConversa.tipo) continue;
+      const maisRecente = !achado.em || daConversa.em > achado.em;
+      if (achado.tipo === '' || (daConversa.tipo !== 'recebido' && (achado.tipo === 'recebido' || maisRecente))) achado = daConversa;
     }
     resumo.verificados += 1;
     if (achado.tipo === 'resposta') {
-      // Respondeu: o pedido fica concluído. Registar o resultado em detalhe (enviou os dados, apagou...) é opcional.
+      // Respondeu: o pedido fica concluído. Se o excerto sugerir o resultado, a pessoa confirma-o com um toque.
       const agora = new Date().toISOString();
       pedido.respostaVistaEm = achado.em;
       pedido.replyAt = achado.em;
@@ -3390,13 +3450,21 @@ async function verificarRespostas(accessToken) {
       pedido.status = 'closed';
       pedido.closedAt = agora;
       pedido.closeReason = 'replied';
+      const sugestao = sugestaoPara(pedido, achado.categoria);
+      if (sugestao) pedido.sugestao = sugestao; else delete pedido.sugestao;
       pedido.timeline.push({ to: 'closed', at: agora, visto: 'gmail' });
       delete pedido.devolvidoEm;
+      delete pedido.informacaoPedidaEm;
       resumo.respostas.push(pedido.companyName);
+    } else if (achado.tipo === 'informacao' && achado.em !== pedido.informacaoPedidaEm) {
+      // Pediu mais informação (por exemplo, prova de identidade): continua em curso, o prazo continua
+      pedido.informacaoPedidaEm = achado.em;
+      delete pedido.devolvidoEm;
+      resumo.informacao.push(pedido.companyName);
     } else if (achado.tipo === 'devolvido' && !pedido.devolvidoEm) {
       pedido.devolvidoEm = achado.em;
       resumo.devolvidos.push(pedido.companyName);
-    } else if (achado.tipo === 'automatica' && !pedido.recebidoEm) {
+    } else if (achado.tipo === 'recebido' && !pedido.recebidoEm) {
       pedido.recebidoEm = achado.em;
       resumo.automaticas.push(pedido.companyName);
     }
@@ -3408,8 +3476,9 @@ async function verificarRespostas(accessToken) {
 
 function textoDasRespostas(resumo, mesmoSemNada = true) {
   const frases = [];
-  const r = resumo.respostas, d = resumo.devolvidos, a = resumo.automaticas;
+  const r = resumo.respostas, d = resumo.devolvidos, a = resumo.automaticas, i = resumo.informacao || [];
   if (r.length) frases.push(r.length === 1 ? tt('A {0} respondeu ao teu pedido.', [r[0]]) : tt('{0} empresas responderam aos teus pedidos.', [r.length]));
+  if (i.length) frases.push(i.length === 1 ? tt('A {0} pediu-te mais informação.', [i[0]]) : tt('{0} empresas pediram-te mais informação.', [i.length]));
   if (d.length) frases.push(d.length === 1 ? tt('O pedido à {0} não foi entregue: confirma o endereço.', [d[0]]) : tt('{0} pedidos não foram entregues: confirma os endereços.', [d.length]));
   if (a.length) frases.push(a.length === 1 ? tt('A {0} confirmou que recebeu o pedido.', [a[0]]) : tt('{0} empresas confirmaram que receberam o pedido.', [a.length]));
   if (!frases.length && mesmoSemNada) frases.push(resumo.verificados === 1 ? tt('Ainda não há resposta ao pedido verificado.') : tt('Ainda não há respostas nos {0} pedidos verificados.', [resumo.verificados]));
@@ -3459,6 +3528,18 @@ function verRespostasAgora() {
   tokenClient.requestAccessToken({ prompt: '' });
 }
 
+function perguntarSeResolveu(pedido) {
+  abrirFolha({
+    titulo: tt('A resposta da {0} resolveu o pedido?', [pedido.companyName]),
+    texto: tt('A {0} respondeu a {1} e o prazo de 30 dias já terminou. Se a resposta só pedia mais informação, o pedido continua por cumprir.', [pedido.companyName, formatarData(pedido.respostaVistaEm || pedido.replyAt)]),
+    opcoes: [
+      { label: tt('Sim, resolveu'), estilo: 'primary', acao: () => { pedido.perguntaFimPrazo = new Date().toISOString(); guardarEstado(); registarResposta(pedido.id); } },
+      { label: tt('Não, só pediu mais informação'), estilo: 'secondary', acao: () => reabrirPedido(pedido.id) },
+      { label: tt('Perguntar amanhã'), estilo: 'ghost', acao: () => { pedido.perguntaAdiadaAte = new Date(Date.now() + 86400000).toISOString(); guardarEstado(); } }
+    ]
+  });
+}
+
 // «Ainda não está resolvido»: volta a estar em curso, com o prazo de antes.
 // A resposta já vista deixa de contar; só uma resposta nova o volta a concluir.
 function reabrirPedido(pedidoId) {
@@ -3466,10 +3547,14 @@ function reabrirPedido(pedidoId) {
   if (!pedido || pedido.outcome !== 'replied') return;
   pedido.respostaIgnoradaAte = new Date(new Date(pedido.respostaVistaEm || Date.now()).getTime() + 61 * 1000).toISOString();
   delete pedido.respostaVistaEm;
+  delete pedido.sugestao;
+  delete pedido.perguntaFimPrazo;
   pedido.outcome = null;
   pedido.replyAt = null;
   pedido.closedAt = null;
   pedido.closeReason = null;
+  // Foi a própria pessoa que decidiu: não precisa do aviso genérico de «não respondeu» (o cartão já mostra a insistência)
+  if (pedido.dueDate && diasAte(pedido.dueDate) < 0) pedido.avisoAtraso = new Date().toISOString();
   mudarEstado(pedido, 'sent');
 }
 
@@ -3504,6 +3589,7 @@ function renderAcompanhamento() {
   const atrasados = enviados.filter((pedido) => diasAte(pedido.dueDate) < 0 && !pedido.devolvidoEm);
   const porConfirmar = emCurso.filter((pedido) => pedido.status === 'awaiting_confirmation');
   const devolvidos = enviados.filter((pedido) => pedido.devolvidoEm);
+  const pedemInformacao = enviados.filter((pedido) => pedido.informacaoPedidaEm);
   const comConversa = pedidosComConversa();
   const semConversa = enviados.filter((pedido) => !pedido.gmailThreadId);
   const proximo = enviados.filter((pedido) => diasAte(pedido.dueDate) >= 0).sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
@@ -3516,12 +3602,13 @@ function renderAcompanhamento() {
     proximo ? linha('bg-slate-500', tt('Próximo prazo: {0}, {1} ({2})', [`<span class="font-semibold text-slate-100">${esc(proximo.companyName)}</span>`, formatarData(proximo.dueDate), dias === 0 ? tt('termina hoje') : tt('faltam {0} {1}', [dias, plural(dias, tt('dia'), tt('dias'))])])) : '',
     atrasados.length ? linha('bg-orange-400', `<span class="font-semibold text-orange-300">${tt('{0} {1} sem resposta no prazo', [atrasados.length, plural(atrasados.length, tt('pedido'), tt('pedidos'))])}</span>`) : '',
     porConfirmar.length ? linha('bg-rose-400', tt('{0} {1} por confirmares', [porConfirmar.length, plural(porConfirmar.length, tt('envio'), tt('envios'))])) : '',
+    pedemInformacao.length ? linha('bg-amber-300', `<span class="font-semibold text-amber-200">${tt('{0} {1} mais informação', [pedemInformacao.length, plural(pedemInformacao.length, tt('empresa pediu-te'), tt('empresas pediram-te'))])}</span>`) : '',
     devolvidos.length ? linha('bg-rose-400', `<span class="font-semibold text-rose-200">${tt('{0} {1} pelo Gmail: confirma o endereço', [devolvidos.length, plural(devolvidos.length, tt('pedido devolvido'), tt('pedidos devolvidos'))])}</span>`) : ''
   ].filter(Boolean).join('');
   const respostasHtml = comConversa.length ? `
     <div class="rounded-xl border border-slate-800 bg-ink/40 p-3">
       <button data-action="ver-respostas" type="button" ${verificandoRespostas ? 'disabled' : ''} class="rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink disabled:opacity-60">${verificandoRespostas ? tt('A ver as respostas…') : tt('Ver se responderam')}</button>
-      <p class="mt-2 text-[11px] leading-4 text-slate-400">${tt('O Google pede acesso de leitura. O Veto abre só as conversas dos pedidos que enviou e vê quem respondeu e quando, sem ler o texto. O acesso é cancelado logo a seguir.')}</p>
+      <p class="mt-2 text-[11px] leading-4 text-slate-400">${tt('O Google pede acesso de leitura. O Veto abre só as conversas dos pedidos que enviou e lê quem respondeu, quando e o início da resposta, para perceber o que diz. Nada é guardado nem sai do dispositivo, e o acesso é cancelado logo a seguir.')}</p>
       ${estado.respostasVistasEm ? `<p class="mt-1 text-[11px] text-slate-500">${tt('Respostas vistas pela última vez: {0}', [new Date(estado.respostasVistasEm).toLocaleString(dateLocale(), { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })])}</p>` : ''}
     </div>` : '';
   const semConversaHtml = semConversa.length
@@ -4384,9 +4471,15 @@ function criarCartaoPedido(pedido) {
   } else if (pedido.status === 'reply_received' && pedido.holdsData === null) {
     acoes.push(botao('resposta', pedido.id, tt('Registar o resultado'), 'primary'));
   } else if (pedido.outcome === 'replied') {
-    acoes.push(botao('resposta', pedido.id, tt('Indicar o resultado'), 'secondary'), botao('reabrir-pedido', pedido.id, tt('Ainda não está resolvido'), 'ghost'));
+    if (pedido.sugestao && OUTCOMES[pedido.sugestao]) {
+      acoes.push(`<button data-action="confirmar-sugestao" data-id="${esc(pedido.id)}" type="button" class="rounded-lg bg-white px-3 py-2 text-xs font-bold text-ink">${tt('Confirmar: {0}', [esc(OUTCOMES[pedido.sugestao].label)])}</button>`,
+        botao('resposta', pedido.id, tt('Outro resultado'), 'secondary'));
+    } else {
+      acoes.push(botao('resposta', pedido.id, tt('Indicar o resultado'), 'secondary'));
+    }
+    acoes.push(botao('reabrir-pedido', pedido.id, tt('Ainda não está resolvido'), 'ghost'));
   }
-  if (pedido.gmailThreadId && (pedido.respostaVistaEm || pedido.recebidoEm || pedido.devolvidoEm)) {
+  if (pedido.gmailThreadId && (pedido.respostaVistaEm || pedido.recebidoEm || pedido.devolvidoEm || pedido.informacaoPedidaEm)) {
     acoes.push(`<a href="${esc(urlDaConversa(pedido))}" target="_blank" rel="noopener" class="rounded-lg bg-slate-800 px-3 py-2 text-xs font-bold text-slate-200">${tt('Abrir no Gmail')}</a>`);
   }
   if (balde === 'confirmado' && pedido.right !== 'erasure' && obterEmpresa(pedido.companyId)) {
@@ -4410,7 +4503,9 @@ function criarCartaoPedido(pedido) {
       ${pedido.replyAt && pedido.outcome !== 'no_reply' ? `<span>${tt('Resposta a')} ${formatarData(pedido.replyAt)}${pedido.respostaVistaEm ? ` · ${tt('vista no Gmail')}` : ''}</span>` : ''}
       ${pedido.status === 'sent' && pedido.recebidoEm ? `<span class="text-slate-300">${tt('A empresa confirmou a receção a {0} (resposta automática). O prazo continua a contar.', [formatarData(pedido.recebidoEm)])}</span>` : ''}
       ${pedido.status === 'sent' && pedido.devolvidoEm ? `<span class="font-semibold text-rose-200">${tt('O Gmail devolveu este pedido a {0}: o endereço {1} pode estar errado. Confirma-o na política de privacidade da empresa e envia de novo.', [formatarData(pedido.devolvidoEm), esc(pedido.email || '')])}</span>` : ''}
-      ${pedido.outcome === 'replied' ? `<span class="text-slate-300">${tt('Concluído porque a empresa respondeu. Se quiseres, indica o que respondeu; se só te pediu mais informação, carrega em «Ainda não está resolvido».')}</span>` : ''}
+      ${pedido.outcome === 'replied' && pedido.sugestao && OUTCOMES[pedido.sugestao] ? `<span class="text-slate-300">${tt('Concluído porque a empresa respondeu. Pelo início da resposta, parece que: {0}. Confirma ou corrige.', [`<strong class="text-slate-100">${esc(OUTCOMES[pedido.sugestao].label)}</strong>`])}</span>` : ''}
+      ${pedido.outcome === 'replied' && !pedido.sugestao ? `<span class="text-slate-300">${tt('Concluído porque a empresa respondeu. Se quiseres, indica o que respondeu; se só te pediu mais informação, carrega em «Ainda não está resolvido».')}</span>` : ''}
+      ${pedido.status === 'sent' && pedido.informacaoPedidaEm ? `<span class="font-semibold text-amber-200">${tt('A empresa pediu-te mais informação a {0} (por exemplo, uma prova de identidade). Responde-lhe no Gmail. O prazo continua a contar.', [formatarData(pedido.informacaoPedidaEm)])}</span>` : ''}
     </div>
     ${acoes.length ? `<div class="mt-3 flex flex-wrap gap-2">${acoes.join('')}</div>` : ''}
   </article>`;
@@ -4558,6 +4653,7 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'insistir': enviarInsistencia(id); break;
     case 'sem-resposta': aplicarResultado(id, 'no_reply'); break;
     case 'reabrir-pedido': reabrirPedido(id); break;
+    case 'confirmar-sugestao': { const pedido = obterPedido(id); if (pedido?.sugestao) aplicarResultado(id, pedido.sugestao); break; }
     case 'apagar-tudo': confirmarApagarTudo(); break;
     case 'alternar-menu': alternarMenu(); break;
     case 'alternar-tema': alternarTema(); break;

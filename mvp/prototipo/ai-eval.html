@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#211923">
+  <title>Veto — Avaliação da IA local (v2)</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #211923; color: #f4f0f5; }
+    body { max-width: 1120px; margin: 0 auto; padding: 28px 18px 60px; }
+    h1 { font-size: 1.8rem; margin-bottom: .35rem; } h2 { margin-top: 28px; }
+    p, li { color: #c8bdca; line-height: 1.55; } a { color: #c2ea5d; }
+    .panel { margin-top: 18px; padding: 18px; border: 1px solid #514554; border-radius: 14px; background: #2b222e; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; align-items: end; }
+    label { display: block; font-size: .88rem; color: #ad9faf; margin-bottom: 4px; }
+    select, input[type=number] { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid #514554; background: #211923; color: #f4f0f5; }
+    button { border: 0; border-radius: 10px; background: #c2ea5d; color: #211923; padding: 12px 18px; font-weight: 700; cursor: pointer; }
+    button.secondary { background: #3a2f3d; color: #f4f0f5; border: 1px solid #514554; }
+    button:disabled { opacity: .55; cursor: wait; }
+    progress { width: 100%; height: 12px; margin-top: 14px; accent-color: #c2ea5d; }
+    .notice { border-left: 4px solid #c2ea5d; padding: 10px 14px; background: #211923; border-radius: 6px; }
+    .warn { border-left-color: #ff9a9a; }
+    .muted { color: #ad9faf; font-size: .88rem; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: .9rem; }
+    th, td { text-align: left; border-bottom: 1px solid #514554; padding: 8px 7px; }
+    th { color: #c2ea5d; } .scroll { overflow-x: auto; }
+    .ok { color: #c2ea5d; } .bad { color: #ff9a9a; }
+    code { color: #e6f2c8; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <p><a href="index.html">← Voltar ao Veto</a> · <a href="ai-benchmark.html">benchmark legado</a> · <a href="ai-holdout.html">regressão legada (48)</a></p>
+  <h1>Avaliação da IA local — v2</h1>
+  <p>Executa o classificador num conjunto de dados fictício, regista as <strong>respostas em bruto do modelo</strong> e exporta um ficheiro JSON. A análise completa (modelo isolado, palavras-chave isoladas e modelo + guarda) faz-se depois offline, com <code>node mvp/prototipo/tools/ai-eval.mjs</code>.</p>
+
+  <section class="panel notice">
+    <strong>Protocolo.</strong> 1) Corre <code>dev-v2</code> com cada configuração. 2) Escolhe e congela uma configuração. 3) Só então corre <code>holdout-v2</code>, <em>uma vez</em>. Os resultados do holdout nunca servem para mudar prompts, palavras-chave, políticas ou limiares. Nenhum destes conjuntos contém emails reais.
+  </section>
+
+  <section class="panel">
+    <div class="controls">
+      <div><label for="dataset">Conjunto de dados</label><select id="dataset"></select></div>
+      <div><label for="config">Configuração</label><select id="config"></select></div>
+      <div><label for="repeats">Repetições (reprodutibilidade)</label><input id="repeats" type="number" min="1" max="5" value="1"></div>
+      <div><button id="run" type="button">Executar</button></div>
+    </div>
+    <p id="dataset-note" class="muted"></p>
+    <label id="seal-ack" hidden style="color:#ff9a9a"><input id="seal-check" type="checkbox"> Compreendo que isto é o holdout selado: corro-o uma vez por configuração congelada e não o uso para ajustar nada.</label>
+    <progress id="progress" value="0" max="100" hidden></progress>
+    <p id="status" role="status" aria-live="polite">A verificar compatibilidade…</p>
+  </section>
+
+  <section id="results" class="panel" hidden>
+    <h2 style="margin-top:0">Resultados desta sessão</h2>
+    <div id="result-list"></div>
+  </section>
+
+  <script type="module">
+    import { VetoLocalModel } from './local-llm.js?v=9.0';
+    import { DATASETS } from './ai-eval/index.mjs?v=9.0';
+    import { CLASSIFIER_CONFIGS, getConfig } from './local-llm-config.mjs?v=9.0';
+    import { scoreRun, reproducibility } from './local-llm-eval.mjs?v=9.0';
+    import { canonicalJson, sha256Hex } from './local-llm-hash.mjs?v=9.0';
+
+    const $ = (id) => document.getElementById(id);
+    const datasetSelect = $('dataset'), configSelect = $('config'), runButton = $('run');
+    const sealed = (id) => !DATASETS[id].tuningAllowed;
+
+    for (const [id, d] of Object.entries(DATASETS)) datasetSelect.add(new Option(`${id} — ${d.role} (${d.cases.length})`, id));
+    for (const id of Object.keys(CLASSIFIER_CONFIGS)) configSelect.add(new Option(id, id));
+    configSelect.add(new Option('(todas as configurações, uma a seguir à outra)', '__all__'));
+    datasetSelect.value = 'dev-v2';
+
+    function refreshControls() {
+      const id = datasetSelect.value;
+      $('dataset-note').textContent = DATASETS[id].note;
+      $('seal-ack').hidden = !sealed(id);
+      if (!sealed(id)) $('seal-check').checked = false;
+    }
+    datasetSelect.addEventListener('change', refreshControls);
+    refreshControls();
+
+    const pct = (v) => (v === null || v === undefined ? 'n/d' : `${(v * 100).toFixed(1)}%`);
+    const ci = (c) => (c ? ` [${(c.low * 100).toFixed(0)}–${(c.high * 100).toFixed(0)}]` : '');
+
+    async function gpuInfo() {
+      try {
+        const adapter = await navigator.gpu?.requestAdapter();
+        const info = adapter?.info || (await adapter?.requestAdapterInfo?.());
+        return info ? { vendor: info.vendor || '', architecture: info.architecture || '', device: info.device || '', description: info.description || '' } : null;
+      } catch { return null; }
+    }
+
+    function el(tag, text, attrs = {}) {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      Object.assign(node, attrs);
+      return node;
+    }
+
+    function renderResult(runFile, scored, rep) {
+      const box = el('div', undefined, { className: 'panel' });
+      box.append(el('h3', `${runFile.configId} em ${runFile.datasetId} (${runFile.runs[0].length} exemplos, ${runFile.runs.length} execução/ões)`));
+      const table = el('table');
+      const head = el('tr'); for (const h of ['Vista', 'Exatidão', 'F1 macro', 'Precisão das sugestões', 'Cobertura', 'Falsos positivos em unknown', 'Saídas inválidas']) head.append(el('th', h));
+      table.append(head);
+      for (const [name, m] of [['Modelo isolado (antes da guarda)', scored.model], ['Só palavras-chave (sem modelo)', scored.guardOnly], ['Modelo + guarda (o que o Veto mostraria)', scored.final]]) {
+        const row = el('tr');
+        row.append(el('td', name), el('td', pct(m.accuracy) + ci(m.accuracyCi)), el('td', pct(m.macroF1)), el('td', pct(m.suggestionPrecision) + ci(m.suggestionPrecisionCi)), el('td', pct(m.coverage)), el('td', `${pct(m.unknownFalsePositiveRate)} (${m.unknownFalsePositives}/${m.expectedUnknown})`), el('td', `${pct(m.invalidOutputRate)} (${m.invalidOutputs})`));
+        table.append(row);
+      }
+      const wrap = el('div', undefined, { className: 'scroll' }); wrap.append(table); box.append(wrap);
+      const g = scored.guard, p = scored.modelAddsValue;
+      box.append(el('p', `Guarda: ${g.labelChanges} alterações de rótulo (${g.downgrades} para unknown, ${g.relabels} reetiquetagens), ${g.indexRecoveries} correções de citações. Ajudou ${g.helped}, prejudicou ${g.hurt}.`));
+      box.append(el('p', `Modelo+guarda vs palavras-chave: só o modelo+guarda acerta em ${p.onlyFirstCorrect}; só as palavras-chave acertam em ${p.onlySecondCorrect}; ambos ${p.bothCorrect}; nenhum ${p.neitherCorrect}.`, { className: p.onlyFirstCorrect > p.onlySecondCorrect ? 'ok' : 'bad' }));
+      if (rep?.comparable) box.append(el('p', `Reprodutibilidade (${rep.runs} execuções): texto idêntico em ${pct(rep.identicalRawRate)}, rótulo final idêntico em ${pct(rep.identicalFinalRate)}.`));
+      const latencies = runFile.runs.flat().map((e) => e.latencyMs).sort((a, b) => a - b);
+      box.append(el('p', `Latência por remetente: mediana ${latencies[Math.floor(latencies.length / 2)]} ms.`, { className: 'muted' }));
+      const button = el('button', 'Descarregar JSON desta execução', { type: 'button' });
+      button.addEventListener('click', () => {
+        const blob = new Blob([JSON.stringify(runFile, null, 2)], { type: 'application/json' });
+        const link = el('a', undefined, { href: URL.createObjectURL(blob), download: `veto-ai-run_${runFile.datasetId}_${runFile.configId}_${new Date().toISOString().slice(0, 10)}.json` });
+        document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      });
+      box.append(button);
+      $('result-list').prepend(box);
+      $('results').hidden = false;
+    }
+
+    async function runOne(datasetId, configId, repeats, label) {
+      const cases = DATASETS[datasetId].cases;
+      const config = getConfig(configId);
+      const runs = []; let firstResults = null;
+      for (let r = 0; r < repeats; r += 1) {
+        const out = await VetoLocalModel.classifyWithDiagnostics(cases, (report) => {
+          $('status').textContent = `${label} · execução ${r + 1}/${repeats} · ${report.phase === 'classify' ? `${report.current}/${report.total}` : (report.text || report.phase)}`;
+          $('progress').value = report.percent ?? 0;
+        }, { configId });
+        if (r === 0) firstResults = out.results;
+        runs.push(out.diagnostics.map((d) => ({ id: d.id, status: d.status === 'engine_error' ? 'engine_error' : 'ok', rawResponse: d.rawResponse || '', latencyMs: d.latencyMs })));
+      }
+      const runFile = {
+        schema: 'veto-ai-run/1', createdAt: new Date().toISOString(),
+        datasetId, datasetSha256: await sha256Hex(canonicalJson(cases)),
+        configId, promptSha256: await sha256Hex(config.system), guardVersion: VetoLocalModel.info.guardVersion,
+        model: { id: VetoLocalModel.info.modelId, runtime: VetoLocalModel.info.runtimeVersion },
+        environment: { userAgent: navigator.userAgent, gpu: await gpuInfo() },
+        repeats, runs
+      };
+      renderResult(runFile, scoreRun(cases, firstResults), repeats > 1 ? reproducibility(cases, runs) : null);
+    }
+
+    runButton.addEventListener('click', async () => {
+      const datasetId = datasetSelect.value;
+      if (sealed(datasetId) && !$('seal-check').checked) { $('status').textContent = 'Confirma a caixa do holdout selado antes de executar.'; return; }
+      const repeats = Math.min(5, Math.max(1, Number($('repeats').value) || 1));
+      const configIds = configSelect.value === '__all__' ? Object.keys(CLASSIFIER_CONFIGS) : [configSelect.value];
+      runButton.disabled = true; $('progress').hidden = false;
+      try {
+        for (const configId of configIds) await runOne(datasetId, configId, repeats, configId);
+        $('status').textContent = 'Concluído. Descarrega o JSON de cada execução e analisa-o com tools/ai-eval.mjs.';
+      } catch (error) {
+        $('status').textContent = `Erro: ${error?.message || error}`;
+      } finally { runButton.disabled = false; $('progress').hidden = true; }
+    });
+
+    const support = await VetoLocalModel.checkSupport();
+    $('status').textContent = support.supported ? 'WebGPU disponível. Pronto.' : `Não é possível executar: ${support.reason || 'WebGPU indisponível'}`;
+    runButton.disabled = !support.supported;
+  </script>
+</body>
+</html>

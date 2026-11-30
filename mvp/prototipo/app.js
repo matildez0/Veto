@@ -358,6 +358,7 @@ const GOOGLE_CLIENT_ID = '788465290091-1499vipmp7l7fv0t9oguigev9mlptibq.apps.goo
 const PEDIR_ACESSO_URL = '';
 
 const VERSAO = 'prototipo-0.7';
+const LOCAL_AI_ENABLED_KEY = 'veto-local-ai-enabled-v1';
 
 /* ==========================================================================
    Configuração
@@ -379,7 +380,7 @@ const GMAIL_PARALELO = 10; // pedidos ao mesmo tempo
 const GMAIL_QUOTA = { UNIDADES: 6000, JANELA_MS: 60000, MARGEM: 0.9, CUSTO_GET: 20, CUSTO_LIST: 5, CUSTO_SEND: 100 };
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.24';
+const VERSAO_APP = '1.25';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -1094,10 +1095,15 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
     }
     const atual = porEmpresa.get(dominioEmpresa) || {
       domain: dominioEmpresa, domains: new Set(), senderName: remetente.name, count: 0, recentCount: 0, firstDate: null, lastDate: null,
-      kind: 'unknown', sampleSubject: '', reason: 'Nenhuma regra correspondeu'
+      kind: 'unknown', sampleSubject: '', reason: 'Nenhuma regra correspondeu', subjects: []
     };
     atual.domains.add(remetente.domain);
     atual.count += 1;
+    // Mantém apenas alguns assuntos em memória para a camada opcional de IA.
+    // O texto não é guardado nos resultados nem enviado para qualquer servidor.
+    if (assunto && atual.subjects.length < 8 && !atual.subjects.includes(assunto)) {
+      atual.subjects.push(assunto);
+    }
     if (!atual.kinds) atual.kinds = new Set();
     if (sinal.kind !== 'unknown') atual.kinds.add(sinal.kind);
     if (!Number.isNaN(data.getTime()) && data.getTime() >= limiteUltimos30Dias) atual.recentCount += 1;
@@ -1146,6 +1152,11 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
     mostrarProgresso(feitos / Math.max(agregados.length, 1));
   });
   registo.feito('contar', tt('Emails contados por empresa'), `${agregados.length}`);
+
+  // Terceira camada: só analisa empresas cuja relação continuou desconhecida
+  // depois do catálogo e das regras. Se WebGPU/IA não estiver disponível,
+  // o scan continua normalmente com as duas primeiras camadas.
+  await classificarPendentesComIA(agregados);
 
   const encontradas = agregados.map(criarEmpresaLocal);
   estado.emailsAnalisados = messages.length;
@@ -1405,6 +1416,155 @@ function mostrarProgresso(fracao) {
   if (fracao !== null) barra.firstElementChild.style.width = `${Math.round(fracao * 100)}%`;
 }
 
+async function classificarPendentesComIA(agregados) {
+  const pendentes = agregados.filter((empresa) => empresa.kind === 'unknown');
+  if (!pendentes.length) {
+    registo.feito('ia', tt('IA local não necessária: as regras já classificaram as empresas'));
+    return 0;
+  }
+
+  const modelo = window.VetoLocalModel;
+  if (!modelo) {
+    registo.aviso('ia', tt('IA local indisponível; a análise continua sem esta camada'));
+    return 0;
+  }
+
+  // Reliability gate: the local AI layer stays OFF in real scans until a frozen
+  // configuration has passed independent validation (see ai-eval/README.md).
+  // Developers can opt in on purpose with, in the browser console:
+  //   localStorage.setItem('veto-local-ai-experimental-v1', '1')
+  let experimental = false;
+  try { experimental = localStorage.getItem('veto-local-ai-experimental-v1') === '1'; } catch (erro) { /* sem armazenamento */ }
+  if (!modelo.reliability?.validatedForRealScans && !experimental) {
+    registo.aviso('ia', tt('IA local desligada: ainda não passou a validação independente; a análise continua com o catálogo e as regras'));
+    return 0;
+  }
+
+  const capacidade = await modelo.checkSupport();
+  if (!capacidade.supported) {
+    registo.aviso('ia', tt('Este navegador não consegue executar o modelo de IA local; a análise continua sem IA'));
+    return 0;
+  }
+
+  let ativada = false;
+  try { ativada = localStorage.getItem(LOCAL_AI_ENABLED_KEY) === '1'; } catch (erro) { /* sem armazenamento */ }
+  if (!ativada) {
+    const aceitou = window.confirm(tt(
+      'A IA local é opcional. Na primeira utilização, o Veto descarrega um modelo de linguagem local para executar neste navegador. O modelo analisa o nome apresentado do remetente, o domínio agregado, contagens de mensagens e alguns assuntos sanitizados. Não lê corpos nem anexos, e os dados de email não são enviados para um serviço de IA. Queres ativar a IA local?'
+    ));
+    if (!aceitou) {
+      registo.aviso('ia', tt('IA local ignorada. As empresas por classificar continuam disponíveis para revisão.'));
+      return 0;
+    }
+    try { localStorage.setItem(LOCAL_AI_ENABLED_KEY, '1'); } catch (erro) { /* a ativação vale nesta sessão */ }
+    atualizarEstadoIA();
+  }
+
+  registo.passo('ia', tt('A preparar a IA local'), tt('Modelo de linguagem local: {0}', [modelo.info.modelName]));
+
+  try {
+    const entradas = pendentes.map((empresa) => ({
+      // Only locally-read sender metadata is provided to the model. The full
+      // From address, email body, attachments and unsubscribe URL are excluded.
+      senderName: empresa.senderName || '',
+      domain: empresa.domain || '',
+      emailCount: empresa.totalRecebidos || empresa.count || 0,
+      recentCount: empresa.recentCount || 0,
+      firstDate: empresa.firstDate || null,
+      lastDate: empresa.lastDate || null,
+      subjects: empresa.subjects || (empresa.sampleSubject ? [empresa.sampleSubject] : [])
+    }));
+
+    const resultados = await modelo.classify(entradas, (progresso) => {
+      if (progresso.phase === 'download') {
+        const extra = progresso.percent === null ? '' : `${progresso.percent}%`;
+        registo.atualizar('ia', {
+          texto: progresso.text || tt('A descarregar e a preparar o modelo local'),
+          extra
+        });
+      } else if (progresso.phase === 'classify') {
+        registo.atualizar('ia', {
+          texto: tt('A avaliar empresas desconhecidas com IA local'),
+          extra: `${progresso.current}/${progresso.total}`
+        });
+      }
+    });
+
+    const porIndice = new Map(resultados.map((resultado) => [Number(resultado.id), resultado]));
+    let sugestoes = 0;
+
+    pendentes.forEach((empresa, indice) => {
+      const resultado = porIndice.get(indice);
+      const sugestao = modelo.createReviewSuggestion(resultado);
+      if (!sugestao) return;
+
+      // AI output is a review suggestion only. It never mutates the canonical
+      // relationship kind or evidence produced by the catalogue/rules.
+      empresa.aiSuggestion = sugestao.kind;
+      empresa.aiEvidence = sugestao.evidence;
+      sugestoes += 1;
+    });
+
+    registo.feito(
+      'ia',
+      tt('IA local concluída: {0} sugestões para rever', [sugestoes]),
+      `${sugestoes}/${pendentes.length}`
+    );
+    return sugestoes;
+  } catch (erro) {
+    // Não registar assuntos, domínios ou texto de emails na consola.
+    console.warn('[Veto] A camada de IA local não ficou disponível:', erro?.name || 'Erro');
+    registo.aviso('ia', tt('A IA local não pôde ser executada; a análise terminou com o catálogo e as regras'));
+    return 0;
+  }
+}
+
+function iaLocalAtiva() {
+  try { return localStorage.getItem(LOCAL_AI_ENABLED_KEY) === '1'; } catch (erro) { return false; }
+}
+
+async function alternarIA() {
+  if (iaLocalAtiva()) {
+    try { localStorage.setItem(LOCAL_AI_ENABLED_KEY, '0'); } catch (erro) { /* ignora */ }
+    atualizarEstadoIA();
+    mostrarToast(tt('IA local desativada. As próximas análises usam o catálogo e as regras.'));
+    return;
+  }
+
+  const modelo = window.VetoLocalModel;
+  if (!modelo) {
+    mostrarToast(tt('A funcionalidade de IA local ainda não carregou. Atualiza a página e tenta novamente.'));
+    return;
+  }
+  const capacidade = await modelo.checkSupport();
+  if (!capacidade.supported) {
+    mostrarToast(tt('Este navegador não consegue executar o modelo de IA local. A IA local não foi ativada.'));
+    return;
+  }
+
+  const aceitou = window.confirm(tt(
+    'A IA local é opcional. Na primeira utilização, o Veto descarrega um modelo de linguagem local para executar neste navegador. O modelo analisa o nome apresentado do remetente, o domínio agregado, contagens de mensagens e alguns assuntos sanitizados. Não lê corpos nem anexos, e os dados de email não são enviados para um serviço de IA. Queres ativar a IA local?'
+  ));
+  if (!aceitou) return;
+
+  try { localStorage.setItem(LOCAL_AI_ENABLED_KEY, '1'); } catch (erro) { /* a ativação vale nesta sessão */ }
+  atualizarEstadoIA();
+  mostrarToast(tt('IA local ativada. O modelo será descarregado quando for necessário numa análise.'));
+}
+
+function atualizarEstadoIA() {
+  const estadoEl = document.getElementById('settings-ai-status');
+  const botao = document.getElementById('settings-ai-toggle');
+  if (!estadoEl || !botao) return;
+
+  const ativa = iaLocalAtiva();
+  estadoEl.textContent = ativa
+    ? tt('Ativada. O modelo será descarregado na primeira análise que precise de IA.')
+    : tt('Desativada. O Veto usa apenas o catálogo e as regras.');
+  botao.textContent = ativa ? tt('Desativar IA local') : tt('Ativar IA local');
+  botao.setAttribute('aria-pressed', ativa ? 'true' : 'false');
+}
+
 function classificarEmail(assunto, temListUnsubscribe) {
   const regra = SUBJECT_RULES.find((item) => item.re.test(assunto || ''));
   if (regra) return { kind: regra.kind, reason: regra.reason };
@@ -1461,6 +1621,7 @@ function criarEmpresaLocal(agregado) {
     const conhecida = knownCompanies.get(agregado.domain);
     return {
       ...conhecida, id: agregado.domain, domains: agregado.domains ? [...agregado.domains] : [agregado.domain], kind: agregado.kind, evidence, unsubscribe, sectorEstimated: false,
+      aiSuggestion: agregado.aiSuggestion || null, aiEvidence: agregado.aiEvidence || null,
       dpo_email: conhecida.dpo_email || contactoDeExemplo(agregado.domain), contactExample: true
     };
   }
@@ -1468,7 +1629,10 @@ function criarEmpresaLocal(agregado) {
   const nomeDominio = label.replace(/\b\w/g, (letter) => letter.toUpperCase());
   const name = agregado.senderName || nomeDominio;
   return {
-    id: agregado.domain, name, domain: agregado.domain, domains: agregado.domains ? [...agregado.domains] : [agregado.domain], sector: estimarSetor(agregado.domain, name), sectorEstimated: true,
+    id: agregado.domain, name, domain: agregado.domain, domains: agregado.domains ? [...agregado.domains] : [agregado.domain],
+    sector: estimarSetor(agregado.domain, name),
+    sectorEstimated: true, sectorSuggestedByAi: false,
+    aiSuggestion: agregado.aiSuggestion || null, aiEvidence: agregado.aiEvidence || null,
     kind: agregado.kind, icon: (name[0] || '?').toUpperCase(), dpo_email: contactoDeExemplo(agregado.domain), contactExample: true, evidence, unsubscribe
   };
 }
@@ -1496,7 +1660,13 @@ function juntarEmpresasDasContas(contas) {
       firstDate: !anterior.evidence.firstDate || (empresa.evidence.firstDate && empresa.evidence.firstDate < anterior.evidence.firstDate) ? empresa.evidence.firstDate : anterior.evidence.firstDate,
       lastDate: !anterior.evidence.lastDate || (empresa.evidence.lastDate && empresa.evidence.lastDate > anterior.evidence.lastDate) ? empresa.evidence.lastDate : anterior.evidence.lastDate
     } : anterior.evidence || empresa.evidence;
-    porId.set(empresa.id, { ...anterior, evidence, unsubscribe: anterior.unsubscribe || empresa.unsubscribe });
+    const aiSuggestion = anterior.aiSuggestion && empresa.aiSuggestion && anterior.aiSuggestion !== empresa.aiSuggestion
+      ? null
+      : anterior.aiSuggestion || empresa.aiSuggestion || null;
+    const aiEvidence = aiSuggestion
+      ? (anterior.aiSuggestion === aiSuggestion ? anterior.aiEvidence : empresa.aiEvidence) || null
+      : null;
+    porId.set(empresa.id, { ...anterior, evidence, unsubscribe: anterior.unsubscribe || empresa.unsubscribe, aiSuggestion, aiEvidence });
   });
   return [...porId.values()];
 }
@@ -2751,6 +2921,7 @@ function renderTudo() {
   renderMonitorizacao();
   renderNoticias();
   atualizarEstadoTema();
+  atualizarEstadoIA();
   if (vista === 'inicio') registarPlusVisto();
   // Quem veio «ver o mapa» ou «ver o pedido» de outro sítio é levado ao que pediu
   if (vista === 'resultados' && modoResultados === 'mapa' && rolarParaMapa) {
@@ -3156,10 +3327,21 @@ function porqueEstaEmpresa(empresa) {
     unknown: tt('Nenhum indica conta, compra ou marketing. Confirma se a empresa é tua.')
   }[empresa.kind] || '';
   const linha = (titulo, texto) => `<div><dt class="font-semibold text-slate-300">${titulo}</dt><dd class="mt-0.5">${texto}</dd></div>`;
-  return `<dl class="mt-2 space-y-2">
+  const evidenciasIA = {
+    account_creation_or_registration: tt('Criação ou registo de conta'),
+    account_access_or_profile: tt('Acesso ou perfil de conta'),
+    order_or_shipment: tt('Encomenda ou envio'),
+    payment_or_receipt: tt('Pagamento ou recibo'),
+    editorial_or_marketing: tt('Newsletter editorial ou marketing'),
+    insufficient_or_ambiguous: tt('Evidência insuficiente ou ambígua')
+  };
+  const sugestaoIA = empresa.aiSuggestion && KINDS[empresa.aiSuggestion]
+    ? `<p class="mb-2 rounded-lg border border-lime-400/20 bg-lime-400/5 px-3 py-2 text-xs text-lime-100">${tt('Sugestão da IA local, por confirmar: {0} ({1}). A classificação original não foi alterada.', [KINDS[empresa.aiSuggestion].label, evidenciasIA[empresa.aiEvidence] || evidenciasIA.insufficient_or_ambiguous])}</p>`
+    : '';
+  return `${sugestaoIA}<dl class="mt-2 space-y-2">
     ${linha(tt('O que encontrámos'), tt('Recebeste ≈ {0} {1} de {2}{3}.{4} {5}', [recebidos, plural(recebidos, tt('email'), tt('emails')), esc(dominios), ev.lastDate ? tt(', o último a {0}', [formatarData(ev.lastDate)]) : '', ev.enviados ? tt(' Escreveste-lhes {0} {1}.', [ev.enviados, plural(ev.enviados, tt('vez'), tt('vezes'))]) : '', sinal]))}
     ${linha(tt('O que costumam guardar'), O_QUE_GUARDAM[empresa.kind] || O_QUE_GUARDAM.unknown)}
-    ${linha(tt('Área'), `${esc(setor.label)}${empresa.sectorEstimated ? ' ' + tt('(estimada pelo nome)') : ''}. ${esc(setor.porque || '')}`)}
+    ${linha(tt('Área'), `${esc(setor.label)}${empresa.sectorSuggestedByAi ? ' ' + tt('(sugerida pela IA local)') : empresa.sectorEstimated ? ' ' + tt('(estimada pelo nome)') : ''}. ${esc(setor.porque || '')}`)}
   </dl>`;
 }
 
@@ -4345,6 +4527,7 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'apagar-tudo': confirmarApagarTudo(); break;
     case 'alternar-menu': alternarMenu(); break;
     case 'alternar-tema': alternarTema(); break;
+    case 'alternar-ia-local': alternarIA(); break;
     case 'enviar-novamente': {
       const pedido = obterPedido(id);
       if (!pedido) break;

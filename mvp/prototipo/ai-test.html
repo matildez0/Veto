@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#211923">
+  <title>Veto — Teste de IA local</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #211923; color: #f4f0f5; }
+    body { max-width: 850px; margin: 0 auto; padding: 32px 20px 60px; }
+    h1 { font-size: 1.8rem; margin-bottom: .25rem; }
+    p { color: #c8bdca; line-height: 1.55; }
+    .panel { margin-top: 20px; padding: 20px; border: 1px solid #514554; border-radius: 16px; background: #2b222e; }
+    button { border: 0; border-radius: 10px; background: #c2ea5d; color: #211923; padding: 12px 18px; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    progress { width: 100%; height: 12px; margin-top: 16px; accent-color: #c2ea5d; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; color: #e6f2c8; font-size: .9rem; }
+    .muted { font-size: .85rem; color: #a99baa; }
+    .status { min-height: 1.5em; margin-top: 14px; }
+    .result { padding: 12px 0; border-top: 1px solid #514554; }
+    a { color: #c2ea5d; }
+  </style>
+</head>
+<body>
+  <p><a href="index.html">← Voltar ao Veto</a> · <a href="ai-benchmark.html">Abrir benchmark de precisão (32 exemplos)</a></p>
+  <h1>Teste de IA local</h1>
+  <p>Esta página testa a classificação da relação com uma empresa usando exemplos fictícios. Não liga ao Gmail e não usa dados reais. O modelo de linguagem generativo é executado localmente no navegador com WebLLM e WebGPU.</p>
+  <p class="muted">A área da empresa não é classificada pela IA nesta versão: vem do catálogo ou das regras existentes do Veto.</p>
+
+  <section class="panel">
+    <strong>IA local: Qwen3.5 2B (quantizado)</strong>
+    <p class="muted">WebLLM 0.2.89 · Qwen3.5 2B. Primeira utilização: aproximadamente 1,08 GB de ficheiros e 2,2 GB de memória gráfica estimada. O modelo fica em cache no navegador. O teste utiliza metadados fictícios e assuntos; não existe ligação ao Gmail. O modo de raciocínio está desativado para produzir apenas a classificação estruturada.</p>
+    <button id="run" type="button">Descarregar modelo e executar teste</button>
+    <progress id="progress" value="0" max="100" hidden></progress>
+    <p id="status" class="status" role="status" aria-live="polite">A verificar compatibilidade…</p>
+    <div id="results"></div>
+  </section>
+
+  <script type="module">
+    import { VetoLocalModel } from './local-llm.js?v=9.0';
+
+    const button = document.getElementById('run');
+    const status = document.getElementById('status');
+    const progress = document.getElementById('progress');
+    const results = document.getElementById('results');
+
+    const examples = [
+      {
+        domain: 'soundwave.example',
+        senderName: 'Soundwave Digital',
+        emailCount: 3,
+        recentCount: 2,
+        activitySpanDays: 42,
+        subjects: ['A tua sessão foi iniciada num novo dispositivo', 'As definições de segurança do teu perfil foram atualizadas'],
+        expected: 'likely_account'
+      },
+      {
+        domain: 'cobaltmart.example',
+        senderName: 'Cobalt Market',
+        emailCount: 3,
+        recentCount: 2,
+        activitySpanDays: 6,
+        subjects: ['A tua transação foi registada', 'O comprovativo do pagamento está disponível', 'O artigo saiu do armazém'],
+        expected: 'purchase'
+      },
+      {
+        domain: 'fieldnote.example',
+        senderName: 'Fieldnote Journal',
+        emailCount: 5,
+        recentCount: 4,
+        activitySpanDays: 120,
+        subjects: ['A edição desta semana chegou', 'Uma seleção de leituras para os próximos dias'],
+        expected: 'newsletter'
+      },
+      {
+        domain: 'bluehaven.example',
+        senderName: 'Bluehaven Services',
+        emailCount: 2,
+        recentCount: 1,
+        activitySpanDays: 12,
+        subjects: ['O teu pedido de assistência recebeu uma resposta', 'O caso continua em análise'],
+        expected: 'unknown'
+      }
+    ];
+
+    const support = await VetoLocalModel.checkSupport();
+    status.textContent = !support.supported
+      ? 'WebGPU indisponível neste navegador ou computador. Experimenta Chrome ou Edge atualizados com aceleração gráfica.'
+      : 'WebGPU disponível. Podes executar o teste.';
+
+    button.disabled = !support.supported;
+
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      results.replaceChildren();
+      progress.hidden = false;
+      progress.value = 0;
+      status.textContent = 'A iniciar o modelo local…';
+
+      try {
+        const diagnosticOutput = await VetoLocalModel.classifyWithDiagnostics(
+          examples.map(({ expected, ...example }) => example),
+          (report) => {
+            if (Number.isFinite(report.percent)) progress.value = report.percent;
+            if (report.phase === 'download') {
+              status.textContent = report.text || 'A descarregar e preparar o modelo…';
+            } else if (report.phase === 'classify') {
+              progress.value = report.percent;
+              status.textContent = `A classificar exemplos: ${report.current}/${report.total}`;
+            }
+          }
+        );
+
+        const byId = new Map(diagnosticOutput.results.map((item) => [Number(item.id), item]));
+        const diagnosticById = new Map(diagnosticOutput.diagnostics.map((item) => [Number(item.id), item]));
+        examples.forEach((example, index) => {
+          const prediction = byId.get(index);
+          const section = document.createElement('div');
+          section.className = 'result';
+          const heading = document.createElement('strong');
+          heading.textContent = `${example.domain} — esperado: ${example.expected}`;
+          const details = document.createElement('pre');
+          const diagnostic = diagnosticById.get(index);
+          details.textContent = prediction
+            ? `Modelo: ${prediction.kind}; estado da saída: ${prediction.modelOutputStatus}; sinal: ${prediction.evidence}; assuntos que sustentam a sugestão: ${prediction.subjectIndices?.map((value) => `#${value + 1}`).join(', ') || '—'}${diagnostic?.guardReason ? `\nValidação local: ${diagnostic.guardReason}` : ''}\n\nResposta bruta do modelo:\n${diagnostic?.rawResponse || '(sem resposta bruta)'}`
+            : 'O modelo não devolveu uma classificação válida.';
+          section.append(heading, details);
+          results.append(section);
+        });
+
+        status.textContent = 'Teste concluído. Compara os resultados com os rótulos esperados; isto é um teste funcional, não uma validação de precisão.';
+        progress.value = 100;
+      } catch (error) {
+        const errorName = error?.name || 'Error';
+        const errorMessage = error?.message || String(error || 'Unknown error');
+        status.textContent = `Não foi possível executar o teste (${errorName}: ${errorMessage}). Consulta a consola para mais detalhes.`;
+        console.error('[Veto local AI test] Full error:', error);
+        console.error('[Veto local AI test] Error details:', {
+          name: errorName,
+          message: errorMessage,
+          stack: error?.stack,
+          cause: error?.cause
+        });
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -99,3 +99,15 @@ dispositivos.
 
 Não colocar chaves secretas Stripe no código do navegador. Os segredos ficam
 apenas nas Edge Functions do Supabase.
+
+
+## IA local (apenas navegador desktop)
+
+A terceira camada opcional usa o modelo generativo Qwen3.5 2B através de WebLLM e WebGPU no navegador. Recebe o nome apresentado do remetente, domínio agregado, contagens de mensagens, intervalo de atividade e até oito assuntos sanitizados. Não abre corpos nem anexos, não recebe o endereço completo do remetente e não envia dados de email para uma API de inferência. As classificações são sugestões não confirmadas e não alteram automaticamente a relação detetada pelo catálogo/regras.
+
+- Guia técnico, requisitos e testes: [`LOCAL_AI.md`](./LOCAL_AI.md)
+- Teste funcional sem ligar o Gmail: `ai-test.html`
+- Benchmark de classificação: `ai-benchmark.html`
+- Modelo experimental atual: [`Qwen3.5 2B`](https://huggingface.co/Qwen/Qwen3.5-2B), quantizado como `Qwen3.5-2B-q4f16_1-MLC` e executado através de WebLLM. O modelo seleciona um código de evidência predefinido, que o Veto converte numa das quatro relações existentes. O modo de raciocínio está desativado e cada remetente é classificado numa chamada isolada. Este modelo ainda está em avaliação e não foi validado para precisão real em emails do Veto.
+
+O modelo só é descarregado depois de a pessoa ativar a IA local. O navegador guarda os ficheiros em cache, mas pode removê-los ao limpar os dados do site. A precisão deste modelo para emails do Veto ainda não está validada; o benchmark sintético é uma ferramenta de desenvolvimento, não uma garantia de precisão real.

@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#211923">
+  <title>Veto — Avaliação da IA local</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #211923; color: #f4f0f5; }
+    body { max-width: 1100px; margin: 0 auto; padding: 28px 18px 60px; }
+    h1 { font-size: 1.8rem; margin-bottom: .35rem; }
+    p { color: #c8bdca; line-height: 1.55; }
+    a { color: #c2ea5d; }
+    .panel { margin-top: 18px; padding: 18px; border: 1px solid #514554; border-radius: 14px; background: #2b222e; }
+    button { border: 0; border-radius: 10px; background: #c2ea5d; color: #211923; padding: 12px 18px; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .55; cursor: wait; }
+    progress { width: 100%; height: 12px; margin-top: 14px; accent-color: #c2ea5d; }
+    .status { min-height: 1.5em; }
+    .muted { color: #ad9faf; font-size: .88rem; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 10px; margin-top: 14px; }
+    .metric { background: #211923; border: 1px solid #514554; border-radius: 10px; padding: 12px; }
+    .metric strong { display: block; font-size: 1.45rem; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: .9rem; }
+    th,td { text-align: left; vertical-align: top; border-bottom: 1px solid #514554; padding: 9px 7px; }
+    th { color: #c2ea5d; }
+    .ok { color: #c2ea5d; }
+    .bad { color: #ff9a9a; }
+    .scroll { overflow-x: auto; }
+    code { color: #e6f2c8; }
+    @media(max-width:600px) { body { padding: 18px 12px 40px; } table { min-width: 900px; } }
+  </style>
+</head>
+<body>
+  <p><a href="ai-test.html">← Voltar ao teste funcional</a> · <a href="ai-holdout.html">Executar conjunto de regressão (48 exemplos)</a> · <a href="index.html">Voltar ao Veto</a></p>
+  <h1>Avaliação da IA local</h1>
+  <p>Este benchmark contém 32 exemplos fictícios em português e inglês, com oito exemplos por classe. Os assuntos foram escolhidos para não corresponder diretamente às regras atuais do Veto; representam casos que poderiam chegar à terceira camada. Esta bateria é usada para comparar modelos e configurações; não é uma amostra representativa de todos os emails reais.</p>
+  <p class="muted">A IA recebe metadados limitados do remetente (nome apresentado, domínio agregado, contagem total e recente, intervalo de atividade) e até oito assuntos sanitizados. Não lê corpos nem anexos. As métricas avaliam o resultado final de Qwen mais a validação local de evidência; os ajustes da validação são contabilizados separadamente. Consulta a resposta bruta para distinguir a decisão original do modelo. Este benchmark não liga ao Gmail nem usa dados reais e não prova precisão no mundo real.</p>
+
+  <section class="panel">
+    <strong>IA local: Qwen3.5 2B (quantizado)</strong>
+    <p class="muted">WebLLM 0.2.89, execução local com WebGPU. Primeira utilização: aproximadamente 1,08 GB de ficheiros do modelo e 2,2 GB de memória gráfica estimada pelo catálogo WebLLM. O modelo fica em cache no navegador. Nenhum conteúdo de email é enviado para uma API de inferência.</p>
+    <button id="run" type="button">Executar benchmark (32 exemplos)</button>
+    <progress id="progress" value="0" max="100" hidden></progress>
+    <p id="status" class="status" role="status" aria-live="polite">A verificar compatibilidade…</p>
+    <div id="metrics" class="metrics" hidden></div>
+  </section>
+
+  <section class="panel" id="results-panel" hidden>
+    <h2>Resultados por classe</h2>
+    <div id="class-metrics"></div>
+    <h2>Resultados por exemplo</h2>
+    <div class="scroll"><table>
+      <thead><tr><th>Domínio / remetente</th><th>Assuntos enviados</th><th>Esperado</th><th>Previsto</th><th>Estado da saída</th><th>Sinal indicado</th><th>Assuntos que sustentam a sugestão</th><th>Resposta bruta (diagnóstico)</th><th>Resultado</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+
+  <script type="module">
+    import { VetoLocalModel } from './local-llm.js?v=9.0';
+    import { LOCAL_AI_BENCHMARK } from './local-llm-benchmark-data.mjs';
+    import { evaluateClassificationBenchmark } from './local-llm-core.mjs?v=9.0';
+
+    const button = document.getElementById('run');
+    const status = document.getElementById('status');
+    const progress = document.getElementById('progress');
+    const metricsEl = document.getElementById('metrics');
+    const resultsPanel = document.getElementById('results-panel');
+    const rowsEl = document.getElementById('rows');
+    const classMetricsEl = document.getElementById('class-metrics');
+    const labels = ['likely_account', 'purchase', 'newsletter', 'unknown'];
+    const pct = (value) => `${(value * 100).toFixed(1)}%`;
+
+    const support = await VetoLocalModel.checkSupport();
+    status.textContent = !support.supported
+      ? 'WebGPU indisponível neste navegador ou computador. Experimenta Chrome ou Edge atualizados com aceleração gráfica.'
+      : `WebGPU disponível. Benchmark pronto: ${LOCAL_AI_BENCHMARK.length} exemplos.`;
+    button.disabled = !support.supported;
+
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      rowsEl.replaceChildren();
+      classMetricsEl.replaceChildren();
+      metricsEl.replaceChildren();
+      metricsEl.hidden = true;
+      resultsPanel.hidden = true;
+      progress.hidden = false;
+      progress.value = 0;
+      status.textContent = 'A iniciar o modelo local…';
+
+      try {
+        const inputs = LOCAL_AI_BENCHMARK.map(({ expected, ...item }) => item);
+        const diagnosticOutput = await VetoLocalModel.classifyWithDiagnostics(inputs, (report) => {
+          if (Number.isFinite(report.percent)) progress.value = report.percent;
+          if (report.phase === 'download') {
+            status.textContent = report.text || 'A descarregar e preparar o modelo…';
+          } else if (report.phase === 'classify') {
+            progress.value = report.percent;
+            status.textContent = `A avaliar exemplos: ${report.current}/${report.total}`;
+          }
+        });
+        const predictions = diagnosticOutput.results;
+        const diagnosticsById = new Map(diagnosticOutput.diagnostics.map((item) => [String(item.id), item]));
+        const scored = evaluateClassificationBenchmark(LOCAL_AI_BENCHMARK, predictions);
+
+        [
+          ['Precisão global', pct(scored.accuracy)],
+          ['Macro F1', pct(scored.macroF1)],
+          ['Respostas do modelo válidas', pct(scored.validOutputRate)],
+          ['Abstenções explícitas', String(scored.modelAbstentions)],
+          ['Ajustes pela validação de evidência', String(scored.evidenceGuardAdjustments)],
+          ['Falhas de formato/validação', String(scored.parseFailures)],
+          ['Cobertura não desconhecida', pct(scored.actionableCoverage)],
+          ['Precisão das sugestões', pct(scored.actionablePrecision)],
+          ['Falsos positivos em desconhecidos', pct(scored.unknownFalsePromotionRate)]
+        ].forEach(([label, value]) => {
+          const box = document.createElement('div');
+          box.className = 'metric';
+          const caption = document.createElement('span');
+          caption.className = 'muted';
+          caption.textContent = label;
+          const strong = document.createElement('strong');
+          strong.textContent = value;
+          box.append(caption, strong);
+          metricsEl.append(box);
+        });
+        metricsEl.hidden = false;
+
+        const classTable = document.createElement('table');
+        classTable.innerHTML = '<thead><tr><th>Classe</th><th>Exemplos</th><th>Precisão</th><th>Recall</th><th>F1</th></tr></thead>';
+        const classBody = document.createElement('tbody');
+        labels.forEach((label) => {
+          const item = scored.perClass[label];
+          const tr = document.createElement('tr');
+          [label, String(item.support), pct(item.precision), pct(item.recall), pct(item.f1)].forEach((value) => {
+            const td = document.createElement('td');
+            td.textContent = value;
+            tr.append(td);
+          });
+          classBody.append(tr);
+        });
+        classTable.append(classBody);
+        classMetricsEl.append(classTable);
+
+        const evidenceLabels = {
+          account_creation_or_registration: 'Criação ou registo de conta',
+          account_access_or_profile: 'Acesso ou perfil de conta',
+          order_or_shipment: 'Encomenda ou envio',
+          payment_or_receipt: 'Pagamento ou recibo',
+          editorial_or_marketing: 'Newsletter editorial ou marketing',
+          insufficient_or_ambiguous: 'Evidência insuficiente ou ambígua'
+        };
+        scored.rows.forEach((item) => {
+          const tr = document.createElement('tr');
+          const subjectEvidence = item.subjectIndices.map((index) => `#${index + 1}`).join(', ') || '—';
+          const diagnostic = diagnosticsById.get(item.id);
+          const statusLabels = {
+            model_classified: 'classificado pelo modelo',
+            model_abstained: 'abstenção explícita do modelo',
+            model_guarded: 'ajustado pela validação local de evidência',
+            parse_failed: 'falha de formato/validação',
+            not_attempted: 'não executado'
+          };
+          const values = [
+            `${item.domain}${item.senderName ? ` / ${item.senderName}` : ''}`,
+            item.subjects.join(' · '),
+            item.expected,
+            item.predicted === 'no_valid_output' ? 'sem resposta válida' : item.predicted,
+            statusLabels[item.modelOutputStatus] || item.modelOutputStatus || '—',
+            item.evidence ? (evidenceLabels[item.evidence] || item.evidence) : '—',
+            subjectEvidence,
+            [diagnostic?.guardReason ? `Validação local: ${diagnostic.guardReason}` : '', diagnostic?.rawResponse || diagnostic?.message || '—'].filter(Boolean).join('\n\n'),
+            item.correct ? 'Correto' : 'Incorreto'
+          ];
+          values.forEach((value, index) => {
+            const td = document.createElement('td');
+            td.textContent = value;
+            if (index === values.length - 1) td.className = item.correct ? 'ok' : 'bad';
+            tr.append(td);
+          });
+          rowsEl.append(tr);
+        });
+        resultsPanel.hidden = false;
+        progress.value = 100;
+        status.textContent = `Benchmark concluído: ${scored.correct}/${scored.total} classificações corretas. Este conjunto é sintético e serve para desenvolvimento, não para provar precisão em emails reais.`;
+      } catch (error) {
+        const message = error?.message || String(error || 'Erro desconhecido');
+        status.textContent = `Não foi possível executar o benchmark (${error?.name || 'Error'}: ${message}). Consulta a consola para mais detalhes.`;
+        console.error('[Veto local AI benchmark] Full error:', error);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

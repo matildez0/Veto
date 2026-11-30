@@ -1,0 +1,90 @@
+{
+  "schema": "veto-ai-eval-manifest/1",
+  "datasets": {
+    "dev-v2": {
+      "role": "development",
+      "tuningAllowed": true,
+      "cases": 72,
+      "sha256": "b8a908345fb27206a9b95a123fdd68455fb5eec7f30b2f94cbda5fe6edef6c91"
+    },
+    "holdout-v2": {
+      "role": "sealed-holdout",
+      "tuningAllowed": false,
+      "cases": 96,
+      "sha256": "fcdf33eeabac1f8251c92d61c2d8de69289f31abd1a5f68407245acc40a42033"
+    },
+    "legacy-dev-32": {
+      "role": "development-legacy",
+      "tuningAllowed": true,
+      "cases": 32,
+      "sha256": "f25630022960f624738f0ace50a108a8ea1c589bdbaabbff5536117fc34a01ad"
+    },
+    "legacy-48": {
+      "role": "regression-legacy",
+      "tuningAllowed": true,
+      "cases": 48,
+      "sha256": "d0d36a71dd6fe8eb88b47fc667d980605858e4fd6da5f6d7f4fd22d3576fbc1a"
+    }
+  },
+  "freezeLog": [
+    {
+      "event": "holdout-v2 sealed",
+      "guardVersion": "guard-2.0",
+      "configs": [
+        "baseline-v8",
+        "v8-thinking-fixed",
+        "v9-compact"
+      ],
+      "promptSha256": {
+        "v8-legacy": "a5e6846bcfc6fc1896a6eb1629ee192604a00b79c9952a919b575122d5cfe2ee",
+        "v9-compact": "8f9af41a0fa4abfdacc244b3210360eb9c16471b5bac4bb928a6561ebee45477"
+      },
+      "note": "Guard, prompts and policies were frozen before holdout-v2 was written. The model-free keyword baseline was scored ONCE at seal time. No model was run.",
+      "keywordBaselineAtSeal": {
+        "accuracy": 0.7291666666666666,
+        "suggestionPrecision": 0.9791666666666666,
+        "unknownFalsePositiveRate": 0.041666666666666664,
+        "coverage": 0.5,
+        "positiveRecall": 0.6527777777777778,
+        "byDifficulty": {
+          "standard": {
+            "n": 35,
+            "accuracy": 0.9714285714285714
+          },
+          "paraphrase": {
+            "n": 18,
+            "accuracy": 0
+          },
+          "hard": {
+            "n": 21,
+            "accuracy": 0.7142857142857143
+          },
+          "mixed": {
+            "n": 12,
+            "accuracy": 0.9166666666666666
+          },
+          "ambiguous": {
+            "n": 6,
+            "accuracy": 1
+          },
+          "adversarial": {
+            "n": 4,
+            "accuracy": 1
+          }
+        }
+      }
+    },
+    {
+      "event": "dev-v2 development hash refreshed",
+      "guardVersion": "guard-2.0"
+    },
+    {
+      "event": "dev-v2 development hash refreshed",
+      "guardVersion": "guard-2.0"
+    },
+    {
+      "event": "dev-v2 development hash refreshed",
+      "guardVersion": "guard-2.0"
+    }
+  ]
+}

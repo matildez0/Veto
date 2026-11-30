@@ -946,7 +946,39 @@ const PHRASES_EN = {
   "Para veres os teus pedidos, entra na tua conta.": "To see your requests, sign in to your account.",
   "Os pedidos ficam só neste dispositivo e voltam quando entrares com a mesma conta.": "Your requests stay on this device only and come back when you sign in with the same account.",
   "Entrar ou criar conta": "Sign in or create an account",
-  "Versão do protótipo": "Prototype version"
+  "Versão do protótipo": "Prototype version",
+"IA local (experimental)": "Local AI (experimental)",
+  "A terceira camada usa um modelo de linguagem local para sugerir relações que o catálogo e as regras não conseguiram classificar. As sugestões não alteram automaticamente os resultados. O modelo analisa metadados limitados e assuntos sanitizados; não lê corpos nem anexos.": "The third layer uses a local language model to suggest relationships for companies the catalogue and rules could not classify. Suggestions do not automatically change results. The model analyses limited metadata and sanitised subject lines; it does not read message bodies or attachments.",
+  "O modelo Qwen3.5 2B é descarregado na primeira utilização (cerca de 1,08 GB) e fica em cache neste navegador. Pode ser necessário descarregá-lo de novo se os dados do site forem apagados.": "The Qwen3.5 2B model is downloaded on first use (about 1.08 GB) and cached in this browser. It may need to be downloaded again if this site's data is cleared.",
+  "IA local não necessária: as regras já classificaram as empresas": "Local AI not needed: the rules already classified the companies",
+  "IA local indisponível; a análise continua sem esta camada": "Local AI is unavailable; the scan will continue without this layer",
+  "IA local desligada: ainda não passou a validação independente; a análise continua com o catálogo e as regras": "Local AI is off: it has not passed independent validation yet; the scan continues with the catalogue and rules",
+  "Este navegador não consegue executar o modelo de IA local; a análise continua sem IA": "This browser cannot run the local AI model; the scan will continue without AI",
+  "A IA local é opcional. Na primeira utilização, o Veto descarrega um modelo de linguagem local para executar neste navegador. O modelo analisa o nome apresentado do remetente, o domínio agregado, contagens de mensagens e alguns assuntos sanitizados. Não lê corpos nem anexos, e os dados de email não são enviados para um serviço de IA. Queres ativar a IA local?": "Local AI is optional. On first use, Veto downloads a local language model to run in this browser. The model analyses the sender display name, aggregated domain, message counts and a few sanitised subject lines. It does not read message bodies or attachments, and email data is not sent to an AI service. Do you want to enable local AI?",
+  "IA local ignorada. As empresas por classificar continuam disponíveis para revisão.": "Local AI skipped. Unclassified companies remain available for review.",
+  "A preparar a IA local": "Preparing local AI",
+  "Modelo de linguagem local: {0}": "Local language model: {0}",
+  "A descarregar e a preparar o modelo local": "Downloading and preparing the local model",
+  "A avaliar empresas desconhecidas com IA local": "Evaluating unknown companies with local AI",
+  "IA local concluída: {0} sugestões para rever": "Local AI complete: {0} suggestions to review",
+  "Sugestão da IA local, por confirmar: {0} ({1}). A classificação original não foi alterada.": "Local AI suggestion, unconfirmed: {0} ({1}). The original classification has not been changed.",
+  "Criação ou registo de conta": "Account creation or registration",
+  "Acesso ou perfil de conta": "Account access or profile",
+  "Encomenda ou envio": "Order or shipment",
+  "Pagamento ou recibo": "Payment or receipt",
+  "Newsletter editorial ou marketing": "Editorial newsletter or marketing",
+  "Evidência insuficiente ou ambígua": "Insufficient or ambiguous evidence",
+  "A IA local não pôde ser executada; a análise terminou com o catálogo e as regras": "Local AI could not run; the scan finished using the catalogue and rules",
+  "Ativada. O modelo será descarregado na primeira análise que precise de IA.": "Enabled. The model will be downloaded during the first scan that needs AI.",
+  "Desativada. O Veto usa apenas o catálogo e as regras.": "Disabled. Veto uses only the catalogue and rules.",
+  "Desativar IA local": "Disable local AI",
+  "Ativar IA local": "Enable local AI",
+  "A funcionalidade de IA local ainda não carregou. Atualiza a página e tenta novamente.": "The local AI feature has not loaded yet. Refresh the page and try again.",
+  "Este navegador não consegue executar o modelo de IA local. A IA local não foi ativada.": "This browser cannot run the local AI model. Local AI was not enabled.",
+  "IA local desativada. As próximas análises usam o catálogo e as regras.": "Local AI disabled. Future scans will use the catalogue and rules.",
+  "IA local ativada. O modelo será descarregado quando for necessário numa análise.": "Local AI enabled. The model will be downloaded when needed during a scan.",
+  "(sugerida pela IA local)": "(suggested by local AI)",
+  "(estimada pelo nome)": "(estimated from the name)"
 };
 
 const state = { lang: 'pt' };
@@ -1036,4 +1068,4 @@ initLanguageToggle();
 if (state.lang !== 'pt') applyLanguage();
 document.addEventListener('DOMContentLoaded', () => { initLanguageToggle(); applyLanguage(); });
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.6' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.7' });

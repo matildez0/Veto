@@ -23,7 +23,19 @@ jobs:
         with:
           node-version: 22
       - name: JavaScript syntax
-        run: node --check mvp/prototipo/app.js
+        run: |
+          node --check mvp/prototipo/app.js
+          node --check mvp/prototipo/local-llm.js
+          node --check mvp/prototipo/local-llm-worker.js
+          node --check mvp/prototipo/local-llm-core.mjs
+          node --check mvp/prototipo/local-llm-guard.mjs
+          node --check mvp/prototipo/local-llm-config.mjs
+          node --check mvp/prototipo/local-llm-pipeline.mjs
+          node --check mvp/prototipo/local-llm-eval.mjs
+      - name: Sealed datasets unchanged
+        run: node mvp/prototipo/tools/ai-seal.mjs --verify
+      - name: Local AI helper tests
+        run: node --test mvp/prototipo/tests/*.test.mjs
       - name: Apps Script syntax
         run: node -e "new Function(require('fs').readFileSync('mvp/prototipo/app_script.gs', 'utf8'))"
       - name: Catalogue is valid JSON

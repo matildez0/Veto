@@ -1076,7 +1076,7 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
   registo.feito('lista', tt('Emails para analisar'), `${messages.length}`);
   const porMinuto = Math.floor((GMAIL_QUOTA.UNIDADES * GMAIL_QUOTA.MARGEM) / GMAIL_QUOTA.CUSTO_GET);
   const minutos = Math.ceil(messages.length / porMinuto);
-  if (minutos > 1) registo.feito('ritmo', tt('O Gmail deixa ler {0} por minuto: demora uns {1} min', [porMinuto, minutos]));
+  if (minutos > 1) registo.feito('ritmo', tt('O Gmail deixa ler {0} por minuto: demora cerca de {1} min', [porMinuto, minutos]));
   // List-Unsubscribe-Post diz se a empresa aceita o cancelamento num clique (RFC 8058)
   const cabecalhos = ['From', 'Subject', 'Date', 'List-Unsubscribe', 'List-Unsubscribe-Post'].map((nome) => `metadataHeaders=${nome}`).join('&');
 

@@ -4,7 +4,7 @@ const privacyContent = document.getElementById('privacy-content');
 const privacyPortuguese = privacyContent.innerHTML;
 const privacyEnglish = `
     <h1 id="privacy-title">Privacy policy</h1>
-    <p class="data" id="privacy-date">Last updated: 29 November 2026</p>
+    <p class="data" id="privacy-date">Last updated: 30 November 2026</p>
 
     <div class="resumo">
       <p>In short</p>
@@ -12,7 +12,7 @@ const privacyEnglish = `
         <li>Emails downloaded by the app are analysed on your device. Veto does not receive or store your emails or exposure map on its servers.</li>
         <li>From Gmail we only read the sender, subject, date and unsubscribe link. Never the body or attachments, with one exception: in replies to requests you sent through Veto, we read the short excerpt Gmail shows in the email list, only on your device, to understand what the company replied.</li>
         <li>Each Gmail authorisation is requested only when needed and cancelled as soon as that action ends.</li>
-        <li>Veto only sends requests or moves emails to Trash when you ask it to, after showing you what it will do.</li>
+        <li>Veto only sends requests, unsubscribes or moves emails to Trash when you ask it to, after showing you what it will do.</li>
         <li>We only receive anonymous statistics if you accept them.</li>
       </ul>
     </div>
@@ -24,7 +24,7 @@ const privacyEnglish = `
     <p>Veto asks Google for a different authorisation for each action, only when you use it, and cancels it as soon as the action ends.</p>
     <p><strong>Analysis (read-only authorisation).</strong> When you click “Connect Gmail and start”, Veto:</p>
     <ul>
-      <li>reads the <strong>sender, subject, date and unsubscribe link</strong> (the <code>List-Unsubscribe</code> header) from your last 500 emails, excluding spam, trash, sent mail and drafts;</li>
+      <li>reads the <strong>sender, subject, date and unsubscribe link</strong> (the <code>List-Unsubscribe</code> header) from your last 500 emails, excluding spam, trash, sent mail and drafts, and whether the company accepts one-click unsubscribe (the <code>List-Unsubscribe-Post</code> header);</li>
       <li>counts how many emails you received from each company found and how many you sent to it, through searches that return numbers only;</li>
       <li>reads your account address, so requests can be opened in the correct account when you send them;</li>
       <li>if you have sent requests through Veto, opens only the conversations of those requests and reads, from each message, the <strong>sender, date</strong>, the technical <code>Auto-Submitted</code> header and the <strong>excerpt</strong> Gmail shows in the email list (about 200 characters). With this, Veto works out whether the company replied, asked for more information (for example, proof of identity), sent your data, erased it or refused, whether it was an automatic reply, or whether Gmail returned the email. The excerpt is analysed on your device and discarded immediately: only that conclusion is kept, and you confirm it. Veto does not open the full email or the attachments of those replies.</li>
@@ -32,16 +32,18 @@ const privacyEnglish = `
     <p>Veto <strong>does not read the body or attachments</strong> of your emails, except the excerpt of replies to your requests described above.</p>
     <p><strong>Checking whether companies replied (read-only authorisation).</strong> You can also click “Check for replies” on the Requests page. Google asks for the same read-only authorisation, Veto only performs the check described in the last point above, and cancels the authorisation right after. Requests you sent from your own email app are not checked.</p>
     <p><strong>Sending a request through Veto (authorisation to send emails).</strong> If you choose to have Veto send a request, to one company or to several at once, Veto first shows you everything that will be sent in the app: the account, recipients, subject and text. Only after you accept does Google ask for permission to send emails on your behalf, and Veto sends one request to each company through your Gmail. Veto also reads the address of the chosen account, to confirm it is the one you analysed, and cancels the authorisation as soon as sending ends. Copies remain in your Sent folder. If you prefer, you can open the email in your own application and send it yourself: in that case Veto does not ask for this authorisation.</p>
+    <p><strong>Unsubscribing from several at once (Veto+).</strong> If you pick several companies to stop receiving their marketing, Veto first shows you how each one will be unsubscribed, and only goes ahead after you accept. When the company accepts one-click unsubscribe (RFC 8058 standard), your browser sends the “List-Unsubscribe=One-Click” request directly to the unsubscribe address in that company’s emails, without cookies. That address usually belongs to the service that sends emails for the company (for example, Mailchimp) and identifies your subscription; that service sees your IP address, just as if you clicked the link. When the company asks for unsubscribing by email, Veto sends that email through your Gmail, with the authorisation to send emails described above, cancelled as soon as sending ends. When the company only accepts unsubscribing on its own page, you open that page yourself. None of this goes through Veto servers. Unsubscribing does not delete your data at the company: for that, send an erasure request.</p>
     <p><strong>Deleting a company’s emails (authorisation to manage emails).</strong> If you choose to delete a company’s emails, Veto finds messages received from that company and moves them to Gmail’s <strong>Trash</strong>, where they remain for 30 days and can be recovered. It does not permanently delete anything or touch emails you sent. You can also do this manually: Veto opens the Gmail search.</p>
     <p>All of this happens in your browser. Gmail data is not sent to Veto servers or third parties. You can review or remove authorisations at any time at <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener noreferrer">myaccount.google.com/permissions</a>.</p>
 
     <h2>3. What is stored on your device</h2>
     <p>So that you do not have to repeat the analysis, Veto stores in your browser (local storage):</p>
     <ul>
-      <li>the list of companies found: name, domain, area, number of emails, dates and the service that sends emails on their behalf (for example, Mailchimp);</li>
+      <li>the list of companies found: name, domain, area, number of emails, dates, the unsubscribe link and the service that sends emails on their behalf (for example, Mailchimp);</li>
       <li>the requests you prepare, the status of each one and, for those Veto sent, the Gmail conversation ID the date the company replied and the type of reply, for example “asked for more information” (if Veto saw it). The text of replies is not stored;</li>
       <li>which companies and news you have already seen and the date of your last visit, to show you on Home what has changed since;</li>
       <li>when you moved a company’s emails to Trash, and how many;</li>
+      <li>when you unsubscribed from a company and how (one click, by email or on its page);</li>
       <li>the address of the account analysed;</li>
       <li>the address of your Veto account, to know whose data this is.</li>
     </ul>

@@ -40,6 +40,7 @@ flowchart LR
 | Request history, dates, notes | Entered by the user | Encrypted local database | Nobody outside the phone |
 | Request text sent to a company | Prepared by Veto, sent by the user | User's email app and mailbox | The company receiving it, and the user's email provider |
 | Reply status of a request (sender, date, `Auto-Submitted` header and the ~200-character snippet of messages in the request's own Gmail thread) | Gmail API, only for requests Veto sent | Processed in memory and discarded; only the reply date and category (reply, more information requested, receipt, bounce, suggested result) are kept with the request | Nobody outside the device |
+| Unsubscribe link and one-click flag (`List-Unsubscribe`, `List-Unsubscribe-Post`), and the date and method of an unsubscribe | Gmail API, during the scan; the user's action | Local storage, with the company | The service named in the link, only when the user confirms an unsubscribe (see section 4) |
 | OAuth token | Google | OS secure storage (Keychain, Keystore) | Nobody outside the phone |
 | Company catalogue | GitHub Pages | Cached on the phone | Public |
 
@@ -75,6 +76,12 @@ The snippet is classified on the device, in memory, with keyword lists in five l
 - A bounce from `mailer-daemon` flags the address. Requests sent from the user's own email app are not checked.
 
 This is the only place where Veto reads any message text. It is a deliberate, narrow exception to "headers only", and it must stay on the device.
+
+**Bulk unsubscribe (Veto+).** The user picks the companies and confirms once, after a preview that shows how each one will be unsubscribed. Only the `https:` and `mailto:` links from `List-Unsubscribe` are used (never `javascript:` or other schemes).
+- **One click (RFC 8058).** Only when the message carried `List-Unsubscribe-Post: List-Unsubscribe=One-Click` and an `https:` link. The browser sends `List-Unsubscribe=One-Click` by `POST` to that URL with `mode: 'no-cors'`, `credentials: 'omit'` and `referrerPolicy: 'no-referrer'`, with a 15-second timeout. The response is opaque, so Veto reports "request sent", not "confirmed". The receiving service (often the email service provider sending for the company) sees the user's IP address and the subscriber token in the URL, exactly as with a click on the link.
+- **By email (`mailto:`).** Veto sends the unsubscribe email from the account that receives the marketing, with `gmail.send` requested for this action and revoked when it ends (the same flow as requests). Only the first valid address is used; the subject is a single line of at most 200 characters and the body at most 2,000 characters, both taken from the `mailto:` link (default "Unsubscribe").
+- **`https:` without one click.** The browser only opens one tab per click, so the user opens each page from the results screen.
+- Only the date and method of each unsubscribe are stored locally. Nothing goes through Veto's servers. Unsubscribing does not erase data: the screen says so and offers an erasure request to the same companies.
 
 **Connection per scan.** "Temporary connection" is a behaviour Veto has to build, not something OAuth provides automatically. After a scan, the app can revoke or discard the token, and ask again at the next scan. The team decides in Phase 0 whether the token is revoked after every scan or kept until the user disconnects; either way, "Disconnect Gmail" and "Delete everything" must revoke it, and this must be checked in the user's Google account settings.
 

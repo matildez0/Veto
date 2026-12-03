@@ -383,7 +383,7 @@ const CUSTO_CONVERSA = 10; // unidades de quota do Gmail por threads.get (ver se
 let verificandoRespostas = false;
 const RESPONSE_BUFFER_DAYS = 3;
 const STORAGE_KEY = 'veto.prototipo.v2';
-const VERSAO_APP = '1.33';
+const VERSAO_APP = '1.34';
 const PREFIXO_RESERVA = 'veto.prototipo.v2.conta.';
 const RESERVA_SEM_DONO = `${PREFIXO_RESERVA}sem-dono`; // dados de antes de haver contas: ficam para quem entrar
 // O que pertence à conta. O resto do estado é do dispositivo (teste, opinião, app de email...).
@@ -504,12 +504,66 @@ const OUTCOMES_BY_RIGHT = {
    A cor vem sempre com ícone (barras) e texto, nunca sozinha;
    no mapa, os pontos mais graves também são maiores.
    ========================================================================== */
+// Cores da gravidade. Com «Cores para daltonismo», o vermelho → verde dá lugar a laranja → azul,
+// que se distingue com protanopia, deuteranopia e tritanopia (validado com simulação Machado 2009).
+// daltonismo: [tema escuro, tema claro]
 const SEVERITY = {
-  critica: { get label() { return tt('Crítica'); }, nivel: 4, hex: '#d03b3b', r: 7.5 },
-  alta: { get label() { return tt('Alta'); }, nivel: 3, hex: '#ec835a', r: 6.5 },
-  media: { get label() { return tt('Média'); }, nivel: 2, hex: '#fab219', r: 5.5 },
-  baixa: { get label() { return tt('Baixa'); }, nivel: 1, hex: '#719b08', r: 4.5 }
+  critica: { get label() { return tt('Crítica'); }, nivel: 4, cor: '#d03b3b', daltonismo: ['#ff5f1f', '#c2410c'], r: 7.5, get hex() { return corDaGravidade(this); } },
+  alta: { get label() { return tt('Alta'); }, nivel: 3, cor: '#ec835a', daltonismo: ['#ffc04d', '#e8a200'], r: 6.5, get hex() { return corDaGravidade(this); } },
+  media: { get label() { return tt('Média'); }, nivel: 2, cor: '#fab219', daltonismo: ['#7fb1ff', '#4fa3e8'], r: 5.5, get hex() { return corDaGravidade(this); } },
+  baixa: { get label() { return tt('Baixa'); }, nivel: 1, cor: '#719b08', daltonismo: ['#3f6fd8', '#1d4ea8'], r: 4.5, get hex() { return corDaGravidade(this); } }
 };
+
+// «Cores para daltonismo»: escolha guardada só neste browser, como o tema
+function modoDaltonismo() {
+  return document.documentElement.classList.contains('daltonismo');
+}
+
+function temaClaro() {
+  return document.documentElement.classList.contains('light');
+}
+
+function corDaGravidade(g) {
+  return modoDaltonismo() ? g.daltonismo[temaClaro() ? 1 : 0] : g.cor;
+}
+
+// Forma de cada gravidade no mapa. Sem o modo, só a crítica muda (losango);
+// com o modo, cada uma tem a sua: losango, triângulo, quadrado e círculo.
+function formaDaGravidade(gravidade) {
+  if (gravidade === 'critica') return 'losango';
+  if (!modoDaltonismo()) return 'circulo';
+  return { alta: 'triangulo', media: 'quadrado' }[gravidade] || 'circulo';
+}
+
+// O desenho de um ponto (empresa ou terceiro). Devolve o SVG e o raio exterior, para o anel ficar à volta.
+function corpoDoPonto(forma, r, cor, { traco = 1, extra = '' } = {}) {
+  const n = (v) => Math.round(v * 100) / 100;
+  if (forma === 'losango') {
+    const R = r * 1.15;
+    return { R, svg: `<path d="M0 ${n(-R)} L${n(R)} 0 L0 ${n(R)} L${n(-R)} 0Z" fill="${cor}" stroke="${cor}" stroke-width="${n(traco)}" stroke-linejoin="round"${extra}/>` };
+  }
+  if (forma === 'triangulo') {
+    // Mesma área que o círculo, aproximadamente; o centro do triângulo fica no centro do ponto
+    const R = r * 1.42;
+    return { R, svg: `<path d="M0 ${n(-R)} L${n(R * 0.866)} ${n(R / 2)} L${n(-R * 0.866)} ${n(R / 2)}Z" fill="${cor}" stroke="${cor}" stroke-width="${n(traco)}" stroke-linejoin="round"${extra}/>` };
+  }
+  if (forma === 'quadrado') {
+    const l = r * 0.9;
+    return { R: l * 1.3, svg: `<rect x="${n(-l)}" y="${n(-l)}" width="${n(2 * l)}" height="${n(2 * l)}" rx="${n(l * 0.22)}" fill="${cor}"${extra}/>` };
+  }
+  return { R: r, svg: `<circle r="${n(r)}" fill="${cor}"${extra}/>` };
+}
+
+// O anel do estado do pedido. Com o modo, «sem resposta» é mais grosso e «respondeu» é duplo,
+// para não depender da cor (laranja e verde confundem-se com daltonismo).
+function anelDoPonto(anel, raio, { tracejado = '3 2.5', folgaDupla = 1.8, extra = '' } = {}) {
+  if (!anel) return '';
+  const n = (v) => Math.round(v * 100) / 100;
+  const daltonismo = modoDaltonismo();
+  const classe = `${anel.classe}${daltonismo && anel.grosso ? ' mapa-anel-grosso' : ''}`;
+  const circulo = (r) => `<circle r="${n(r)}" class="${classe}"${anel.tracejado ? ` stroke-dasharray="${tracejado}"` : ''}${extra}/>`;
+  return circulo(raio) + (daltonismo && anel.duplo ? circulo(raio + folgaDupla) : '');
+}
 const SEVERITY_ORDER = ['critica', 'alta', 'media', 'baixa'];
 
 // A gravidade parte da área. Se só recebes marketing, a empresa provavelmente
@@ -573,7 +627,7 @@ let lote = null; // pedir a uma ou a várias empresas: { passo: 'escolher' | 're
 // Cores e medidas do mapa de exposição (a rede)
 const REDE = {
   EMPRESA: '#c2ea5d',   // verde do logo
-  TERCEIRO: '#b9a2f5',  // lilás, a condizer com o fundo
+  get TERCEIRO() { return modoDaltonismo() ? (temaClaro() ? '#6b6070' : '#e4e0e6') : '#b9a2f5'; }, // lilás; cinzento com «Cores para daltonismo»
   PORMENOR: '#719b08',
   NUCLEO: '#807785',    // centro de cada área
   PASSO: 11,            // distância entre empresas vizinhas (unidades do desenho)
@@ -1076,7 +1130,7 @@ async function analisarCabecalhos(accessToken, contextoAnalise) {
   registo.feito('lista', tt('Emails para analisar'), `${messages.length}`);
   const porMinuto = Math.floor((GMAIL_QUOTA.UNIDADES * GMAIL_QUOTA.MARGEM) / GMAIL_QUOTA.CUSTO_GET);
   const minutos = Math.ceil(messages.length / porMinuto);
-  if (minutos > 1) registo.feito('ritmo', tt('O Gmail deixa ler {0} por minuto: demora cerca de {1} min', [porMinuto, minutos]));
+  if (minutos > 1) registo.feito('ritmo', tt('O Gmail deixa ler {0} por minuto: demora uns {1} min', [porMinuto, minutos]));
   // List-Unsubscribe-Post diz se a empresa aceita o cancelamento num clique (RFC 8058)
   const cabecalhos = ['From', 'Subject', 'Date', 'List-Unsubscribe', 'List-Unsubscribe-Post'].map((nome) => `metadataHeaders=${nome}`).join('&');
 
@@ -2799,6 +2853,7 @@ function renderTudo() {
   renderNovidades();
   renderNoticias();
   atualizarEstadoTema();
+  atualizarEstadoDaltonismo();
   if (vista === 'inicio') registarPlusVisto();
   // Quem veio «ver o mapa» ou «ver o pedido» de outro sítio é levado ao que pediu
   if (vista === 'resultados' && modoResultados === 'mapa' && rolarParaMapa) {
@@ -4337,19 +4392,17 @@ function desenharRede(rede) {
   const linhasRel = relacoes.map((l) => linha(l.de, l.para, REDE.TERCEIRO, 1, 0.9, true)).join('');
 
   let ordem2 = 0;
-  // Gravidade = cor, tamanho e forma (a crítica é um losango). Estado do pedido = anel à volta.
+  // Gravidade = cor, tamanho e forma (a crítica é um losango; com «Cores para daltonismo», cada uma tem a sua forma).
+  // Estado do pedido = anel à volta.
   // A empresa escolhida leva um anel fino, azul, afastado do ponto.
   const folga = Math.max(1.6, 2.4 * u);
-  const ponto = ({ id, r, cor, brilho, acao, titulo, anel, losango }) => {
+  const ponto = ({ id, r, cor, brilho, acao, titulo, anel, forma = 'circulo' }) => {
     const ligado = aceso(id);
     const entrada = animarMapa ? ` class="dot-in" style="animation-delay:${Math.min(ordem2++ * 6, 700)}ms"` : '';
-    const R = losango ? r * 1.15 : r;
-    const corpo = losango
-      ? `<path d="M0 ${r1(-R)} L${r1(R)} 0 L0 ${r1(R)} L${r1(-R)} 0Z" fill="${cor}" stroke="${cor}" stroke-width="${r1(Math.max(0.6, u))}" stroke-linejoin="round" pointer-events="none"/>`
-      : `<circle r="${r}" fill="${cor}" pointer-events="none"/>`;
+    const { R, svg: corpo } = corpoDoPonto(forma, r, cor, { traco: Math.max(0.6, u), extra: ' pointer-events="none"' });
     return `<g data-no="${esc(id)}" opacity="${ligado ? 1 : 0.22}"><g${entrada}>
       ${brilho ? `<circle r="${r1(r * 2.6)}" fill="url(#${brilho})" pointer-events="none"/>` : ''}
-      ${anel ? `<circle r="${r1(R + folga)}" class="${anel.classe}"${anel.tracejado ? ' stroke-dasharray="3 2.5"' : ''} pointer-events="none"/>` : ''}
+      ${anelDoPonto(anel, R + folga, { folgaDupla: Math.max(1.4, 1.8 * u), extra: ' pointer-events="none"' })}
       ${corpo}
       ${sel.chave === id ? `<circle r="${r1(R + folga + Math.max(1.5, 2 * u))}" class="mapa-sel" pointer-events="none"/>` : ''}
       <circle ${acao} r="${r1(Math.max(R + 3, 7 * u))}" fill="transparent" class="cursor-pointer"><title>${esc(titulo)}</title></circle>
@@ -4359,7 +4412,7 @@ function desenharRede(rede) {
     id: no.id, r: RAIO_EMPRESA[no.gravidade] || 3.5, cor: SEVERITY[no.gravidade].hex, brilho: `brilho-${no.gravidade}`,
     acao: `data-action="mapa-empresa" data-id="${esc(no.id)}"`,
     titulo: `${tt('{0}: gravidade {1}', [no.name, SEVERITY[no.gravidade].label.toLowerCase()])} · ${textoDoEstado(no)}`,
-    anel: anelDoNo(no), losango: no.gravidade === 'critica'
+    anel: anelDoNo(no), forma: formaDaGravidade(no.gravidade)
   })).join('');
   const nomeDe = (s) => rede.terceiros.find((x) => x.id === s.id);
   const pontosSatelites = satelites.map((s) => ponto({
@@ -4652,8 +4705,8 @@ function ligarZoomDoMapa() {
 const ANEIS = {
   confirmar: { classe: 'mapa-anel', tracejado: true },           // pedido pendente: falta confirmar o envio
   espera: { classe: 'mapa-anel' },                               // pedido enviado: à espera de resposta
-  atraso: { classe: 'mapa-anel mapa-anel-atraso' },              // o prazo passou sem resposta
-  respondeu: { classe: 'mapa-anel mapa-anel-ok' }                // a empresa já respondeu
+  atraso: { classe: 'mapa-anel mapa-anel-atraso', grosso: true }, // o prazo passou sem resposta (mais grosso com o modo)
+  respondeu: { classe: 'mapa-anel mapa-anel-ok', duplo: true }     // a empresa já respondeu (duplo com o modo)
 };
 
 // Em que estado está o pedido de uma empresa (ou '' se ainda não há pedido)
@@ -4683,13 +4736,10 @@ function textoDoEstado(no) {
 // Um ponto do mapa em ponto pequeno (legenda, listas): mesma cor, forma e anel que no desenho
 function marcaDoMapa({ gravidade = 'media', anel = null, escolhida = false, tamanho = 22, neutra = false } = {}) {
   const r = (RAIO_EMPRESA[gravidade] || 3.5) * 1.25;
-  const R = gravidade === 'critica' ? r * 1.15 : r;
   const cor = neutra ? '#807785' : SEVERITY[gravidade].hex; // neutra: só interessa o anel, não a gravidade
-  const corpo = gravidade === 'critica'
-    ? `<path d="M0 ${-R} L${R} 0 L0 ${R} L${-R} 0Z" fill="${cor}" stroke="${cor}" stroke-width="1" stroke-linejoin="round"/>`
-    : `<circle r="${r}" fill="${cor}"/>`;
+  const { R, svg: corpo } = corpoDoPonto(neutra ? 'circulo' : formaDaGravidade(gravidade), r, cor);
   return `<svg viewBox="-11 -11 22 22" width="${tamanho}" height="${tamanho}" aria-hidden="true" class="shrink-0 overflow-visible">
-    ${anel ? `<circle r="${R + 2.6}" class="${anel.classe}"${anel.tracejado ? ' stroke-dasharray="2.6 2.2"' : ''}/>` : ''}${corpo}
+    ${anelDoPonto(anel, R + 2.6, { tracejado: '2.6 2.2', folgaDupla: 1.9 })}${corpo}
     ${escolhida ? `<circle r="${R + 5}" class="mapa-sel"/>` : ''}
   </svg>`;
 }
@@ -4723,14 +4773,18 @@ function legendaDaRede(rede) {
       <div class="grid gap-5 border-t border-slate-800 px-4 pb-4 pt-3 sm:grid-cols-2">
         <section>
           <h3 class="text-xs font-bold text-slate-200">${tt('Cor, tamanho e forma: gravidade')}</h3>
-          <p class="mt-1 text-[11px] leading-4 text-mist">${tt('Quão grave seria se os dados desta empresa se perdessem. Mais vermelho e maior = mais grave.')}</p>
+          <p class="mt-1 text-[11px] leading-4 text-mist">${modoDaltonismo()
+            ? tt('Quão grave seria se os dados desta empresa se perdessem. Laranja e maior = mais grave; azul e menor = menos grave. Cada gravidade tem a sua forma.')
+            : tt('Quão grave seria se os dados desta empresa se perdessem. Mais vermelho e maior = mais grave.')}</p>
           <ul class="mt-2 flex flex-col">
             ${porGravidade.map(({ chave, n }) => `<li class="flex items-center gap-2.5 py-1 text-xs text-slate-300">${marcaDoMapa({ gravidade: chave })}<span>${gravidades[chave]}</span>${contagem(n)}</li>`).join('')}
           </ul>
         </section>
         <section>
           <h3 class="text-xs font-bold text-slate-200">${tt('Anel à volta: estado do pedido')}</h3>
-          <p class="mt-1 text-[11px] leading-4 text-mist">${tt('Sem anel, ainda não pediste nada a essa empresa.')}</p>
+          <p class="mt-1 text-[11px] leading-4 text-mist">${modoDaltonismo()
+            ? tt('Sem anel, ainda não pediste nada a essa empresa. Tracejado: pendente. Grosso: sem resposta. Duplo: respondeu.')
+            : tt('Sem anel, ainda não pediste nada a essa empresa.')}</p>
           <ul class="mt-2 flex flex-col">
             ${estados.map(({ chave, titulo, texto, n }) => `<li class="flex items-center gap-2.5 py-1 text-xs text-slate-300">${marcaDoMapa({ gravidade: 'baixa', anel: ANEIS[chave], neutra: true })}<span class="min-w-0"><span class="block font-semibold text-slate-100">${titulo}</span><span class="block text-[11px] leading-4 text-mist">${texto}</span></span>${contagem(n)}</li>`).join('')}
             <li class="flex items-center gap-2.5 py-1 text-xs text-slate-300">${marcaDoMapa({ gravidade: 'baixa', neutra: true })}<span class="font-semibold text-slate-100">${tt('Ainda sem pedido')}</span>${contagem(semPedido)}</li>
@@ -4738,7 +4792,13 @@ function legendaDaRede(rede) {
         </section>
         <p class="flex items-center gap-2.5 text-[11px] leading-4 text-mist sm:col-span-2">
           ${marcaDoMapa({ gravidade: 'baixa', escolhida: true, neutra: true })}
-          <span>${tt('Contorno azul fino: a empresa ou a área que escolheste. Os pontos lilás são serviços que enviam emails em nome de uma empresa (aparecem quando a escolhes).')}</span>
+          <span>${modoDaltonismo()
+            ? tt('Contorno azul fino: a empresa ou a área que escolheste. Os pontos cinzentos são serviços que enviam emails em nome de uma empresa (aparecem quando a escolhes).')
+            : tt('Contorno azul fino: a empresa ou a área que escolheste. Os pontos lilás são serviços que enviam emails em nome de uma empresa (aparecem quando a escolhes).')}</span>
+        </p>
+        <p class="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-slate-800 pt-3 text-[11px] leading-4 text-mist sm:col-span-2">
+          <span>${modoDaltonismo() ? tt('Cores para daltonismo ligadas.') : tt('Custa-te distinguir as cores?')}</span>
+          <button data-action="alternar-daltonismo" type="button" aria-pressed="${modoDaltonismo()}" class="font-semibold text-slate-200 underline decoration-slate-600 underline-offset-4 hover:decoration-lime">${modoDaltonismo() ? tt('Voltar às cores normais') : tt('Usar cores para daltonismo')}</button>
         </p>
       </div>
     </details>`;
@@ -5117,6 +5177,7 @@ function tratarAcaoClique(alvo, action, dados) {
     case 'apagar-tudo': confirmarApagarTudo(); break;
     case 'alternar-menu': alternarMenu(); break;
     case 'alternar-tema': alternarTema(); break;
+    case 'alternar-daltonismo': alternarDaltonismo(); break;
     case 'enviar-novamente': {
       const pedido = obterPedido(id);
       if (!pedido) break;
@@ -5530,6 +5591,32 @@ function alternarTema() {
     localStorage.setItem('veto-tema', claro ? 'claro' : 'escuro');
   } catch (erro) { /* sem armazenamento: só vale nesta visita */ }
   atualizarEstadoTema();
+  // As cores para daltonismo têm um tom para cada tema: desenha de novo com as do tema novo
+  if (modoDaltonismo()) renderTudo();
+}
+
+// «Cores para daltonismo»: laranja → azul em vez de vermelho → verde, uma forma por gravidade no mapa
+// e anéis que não dependem da cor. Fica guardado só neste browser (não é enviado a ninguém).
+function alternarDaltonismo() {
+  const ligado = document.documentElement.classList.toggle('daltonismo');
+  try {
+    localStorage.setItem('veto-cores', ligado ? 'daltonismo' : 'normais');
+  } catch (erro) { /* sem armazenamento: só vale nesta visita */ }
+  renderTudo();
+  mostrarToast(ligado ? tt('Cores para daltonismo ligadas.') : tt('Cores normais.'));
+}
+
+function atualizarEstadoDaltonismo() {
+  const ligado = modoDaltonismo();
+  const botao = document.getElementById('daltonismo-definicoes');
+  if (!botao) return;
+  botao.setAttribute('aria-checked', String(ligado));
+  document.getElementById('daltonismo-definicoes-estado').textContent = ligado
+    ? tt('Ligadas: laranja → azul, com formas no mapa')
+    : tt('Desligadas: vermelho → verde');
+  document.getElementById('daltonismo-definicoes-botao').textContent = ligado ? tt('Desligar') : tt('Ligar');
+  const amostra = document.getElementById('daltonismo-amostra');
+  if (amostra) amostra.innerHTML = SEVERITY_ORDER.map((chave) => `<span class="flex items-center gap-1.5">${marcaDoMapa({ gravidade: chave, tamanho: 18 })}<span>${SEVERITY[chave].label}</span></span>`).join('');
 }
 
 function atualizarEstadoTema() {

@@ -1005,7 +1005,20 @@ const PHRASES_EN = {
   "o serviço da empresa não respondeu a tempo": "the company’s service did not respond in time",
   "não foi possível contactar o serviço da empresa": "could not reach the company’s service",
   "o Google não deu permissão para enviar emails": "Google did not give permission to send emails",
-  "erro desconhecido": "unknown error"
+  "erro desconhecido": "unknown error",
+  "Cores para daltonismo": "Colour-blind palette",
+  "Troca o vermelho e o verde da gravidade por laranja e azul, dá a cada gravidade uma forma no mapa e marca o estado dos pedidos sem depender da cor. A escolha fica guardada neste dispositivo.": "Swaps the red and green used for severity for orange and blue, gives each severity its own shape on the map and marks request status without relying on colour. Your choice is saved on this device.",
+  "Ligadas: laranja → azul, com formas no mapa": "On: orange → blue, with shapes on the map",
+  "Desligadas: vermelho → verde": "Off: red → green",
+  "Desligar": "Turn off",
+  "Cores para daltonismo ligadas.": "Colour-blind palette on.",
+  "Cores normais.": "Standard colours.",
+  "Custa-te distinguir as cores?": "Hard to tell the colours apart?",
+  "Usar cores para daltonismo": "Use the colour-blind palette",
+  "Voltar às cores normais": "Back to standard colours",
+  "Quão grave seria se os dados desta empresa se perdessem. Laranja e maior = mais grave; azul e menor = menos grave. Cada gravidade tem a sua forma.": "How serious it would be if this company’s data were lost. Orange and bigger = more serious; blue and smaller = less serious. Each severity has its own shape.",
+  "Sem anel, ainda não pediste nada a essa empresa. Tracejado: pendente. Grosso: sem resposta. Duplo: respondeu.": "No ring means you haven’t asked that company for anything yet. Dashed: pending. Thick: no reply. Double: replied.",
+  "Contorno azul fino: a empresa ou a área que escolheste. Os pontos cinzentos são serviços que enviam emails em nome de uma empresa (aparecem quando a escolhes).": "Thin blue outline: the company or area you chose. Grey dots are services that send emails on a company’s behalf (they appear when you choose it)."
 };
 
 const state = { lang: 'pt' };
@@ -1095,4 +1108,4 @@ initLanguageToggle();
 if (state.lang !== 'pt') applyLanguage();
 document.addEventListener('DOMContentLoaded', () => { initLanguageToggle(); applyLanguage(); });
 
-window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.13' });
+window.VETO_VERSOES = Object.assign(window.VETO_VERSOES || {}, { i18n: '1.14' });
